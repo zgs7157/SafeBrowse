@@ -1,0 +1,32 @@
+# SafeBrowse 可信站点白名单
+# 命中白名单的域名（含子域）跳过启发式"仿冒品牌"等低置信检查，减少误报
+# 每行一个域名；# 为注释
+
+baidu.com
+bing.com
+google.com
+github.com
+stackoverflow.com
+microsoft.com
+office.com
+qq.com
+weixin.qq.com
+taobao.com
+tmall.com
+jd.com
+douyin.com
+bytedance.com
+zhihu.com
+bilibili.com
+weibo.com
+163.com
+126.com
+sina.com.cn
+sohu.com
+doubao.com
+volcengine.com
+alipay.com
+apple.com
+amazon.com
+youtube.com
+wikipedia.org

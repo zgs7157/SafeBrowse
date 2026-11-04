@@ -1,0 +1,134 @@
+# -*- coding: utf-8 -*-
+"""
+SafeBrowse 全局配置
+"""
+import os
+import sys
+
+# ---------- 项目根路径 ----------
+if getattr(sys, "frozen", False):
+    # 打包运行：项目根 = exe 所在目录
+    # （data/ 规则文件、logs/、quarantine/、downloads/、profile/ 都在 exe 旁，用户可改可看）
+    PROJECT_ROOT = os.path.dirname(sys.executable)
+else:
+    # 源码运行：项目根 = 代码目录
+    PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# ---------- 目录 ----------
+DATA_DIR      = os.path.join(PROJECT_ROOT, "data")
+LOG_DIR       = os.path.join(PROJECT_ROOT, "logs")
+QUARANTINE_DIR = os.path.join(PROJECT_ROOT, "quarantine")   # 下载隔离区
+DOWNLOADS_DIR = os.path.join(PROJECT_ROOT, "downloads")     # 检疫放行后的落盘目录
+PROFILE_DIR   = os.path.join(PROJECT_ROOT, "profile")       # 浏览器独立用户数据（与系统浏览器隔离）
+
+BLOCKLIST_FILE = os.path.join(DATA_DIR, "blocklist.txt")    # 恶意域名黑名单（每行一个，支持 # 注释）
+TRUSTED_FILE   = os.path.join(DATA_DIR, "trusted.txt")      # 可信站点白名单（每行一个）
+
+# ---------- 运行时文件 ----------
+HEARTBEAT_FILE = os.path.join(LOG_DIR, "heartbeat.json")    # 浏览器心跳（看门狗据此判断存活）
+BROWSER_PID_FILE = os.path.join(LOG_DIR, "browser.pid")     # 浏览器主进程 PID
+WATCHDOG_PID_FILE = os.path.join(LOG_DIR, "watchdog.pid")   # 看门狗 PID（防重复实例）
+SHUTDOWN_FILE  = os.path.join(LOG_DIR, "shutdown.flag")     # 正常退出标记
+INCIDENT_DIR   = os.path.join(LOG_DIR, "incidents")         # 威胁事件记录
+
+# ---------- 防护开关 ----------
+ENABLE_BLOCKLIST   = True    # 黑名单拦截
+ENABLE_HEURISTIC   = True    # 启发式规则
+ENABLE_DOWNLOAD_SHIELD = True  # 下载检疫
+ALLOW_FORCE_VISIT   = True   # 警告页允许"仍然访问"（风险自担，供测试/研究用）
+BLOCK_EXECUTABLE_DOWNLOAD = True  # 默认阻止可执行文件直接落盘
+
+# 威胁评分阈值（可通过「⚙设置」调整并持久化）
+BLOCK_THRESHOLD = 8          # score >= 8  -> 危险（阻止）
+WARN_THRESHOLD  = 3          # score >= 3  -> 可疑（提示）
+
+# 启发式灵敏度: 0=宽松(仅拦截高置信) 1=标准 2=严格
+SENSITIVITY = 1
+
+# 看门狗心跳超时(秒)，超过视为浏览器异常
+WATCHDOG_TIMEOUT = 15
+
+# ---------- 危险文件扩展名（下载检疫用） ----------
+EXECUTABLE_EXTS = {
+    ".exe", ".scr", ".bat", ".cmd", ".com", ".pif",
+    ".msi", ".msp", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+    ".ps1", ".psm1", ".cmd", ".jar", ".dll", ".ocx", ".sys", ".drv",
+    ".hta", ".cpl", ".reg", ".inf", ".iso", ".apk", ".lnk", ".url",
+    ".docm", ".xlsm", ".pptm", ".sfx",
+}
+# 高度可疑（脚本/宏类），中等风险（可执行但常见），低风险（文档/压缩包）
+SUSPICIOUS_EXTS = EXECUTABLE_EXTS | {
+    ".doc", ".xls", ".ppt", ".pdf", ".zip", ".rar", ".7z",
+    ".tar", ".gz", ".wim", ".img", ".vhd",
+}
+
+# ---------- 高风险新顶级域（配合其它特征才拦截，避免误伤） ----------
+RISKY_TLDS = {".zip", ".mov", ".top", ".xyz", ".click", ".link", ".download",
+              ".win", ".bid", ".loan", ".men", ".party", ".work", ".gdn"}
+
+# ---------- 常见仿冒目标品牌词 ----------
+BRAND_KEYWORDS = [
+    "bank", "icbc", "ccb", "abc", "boc", "cmb", "pay", "alipay", "wechat",
+    "weixin", "qq", "taobao", "tmall", "jd", "pinduoduo", "meituan", "dianping",
+    "steam", "epic", "blizzard", "paypal", "apple", "icloud", "microsoft",
+    "office365", "google", "facebook", "instagram", "twitter", "amazon",
+    "netflix", "spotify", "binance", "okx", "huobi", "coinbase",
+]
+
+# ---------- 内网/本机地址（永远放行） ----------
+LOCAL_HOSTS = {
+    "localhost", "127.0.0.1", "::1",
+    "0.0.0.0", "example.com", "example.org", "example.net",
+    "safe-browse.local", "start.safebrowse",
+}
+
+# ---------- QtWebEngine 渲染模式 ----------
+# ENABLE_GPU 三态：
+#   None = 自动（默认）：本地会话用硬件加速（动画流畅），远程/虚拟会话自动软件渲染（防黑屏）
+#   True = 强制硬件加速；False = 强制软件渲染
+ENABLE_GPU = None
+
+CHROMIUM_FLAGS = [
+    "--disable-plugins",
+    "--disable-pdf-plugin",
+    "--disable-sync",
+    "--no-default-browser-check",
+    "--disable-background-networking",
+    "--disable-component-update",
+]
+# 仅在明确强制软件渲染时追加 --disable-gpu；
+# 自动模式下由 main.py 按会话类型决定（本地加速 / 远程软件渲染）
+if ENABLE_GPU is False:
+    CHROMIUM_FLAGS.append("--disable-gpu")
+
+# 默认搜索引擎（起始页使用）
+SEARCH_URL = "https://www.bing.com/search?q={q}"
+
+# ---------- 用户配置持久化（设置对话框写入） ----------
+USER_CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
+
+
+def _load_user_config():
+    """启动时读取 data\config.json，覆盖阈值与开关（设置对话框保存的结果）"""
+    import json
+    try:
+        with open(USER_CONFIG_FILE, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        return
+    if not isinstance(cfg, dict):
+        return
+    mapping = {
+        "block_threshold": "BLOCK_THRESHOLD",
+        "warn_threshold": "WARN_THRESHOLD",
+        "enable_blocklist": "ENABLE_BLOCKLIST",
+        "enable_heuristic": "ENABLE_HEURISTIC",
+        "enable_download_shield": "ENABLE_DOWNLOAD_SHIELD",
+        "block_executable_download": "BLOCK_EXECUTABLE_DOWNLOAD",
+    }
+    for key, attr in mapping.items():
+        if key in cfg and isinstance(cfg[key], type(globals().get(attr))):
+            globals()[attr] = cfg[key]
+
+
+_load_user_config()

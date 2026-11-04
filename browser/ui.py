@@ -1,0 +1,126 @@
+# -*- coding: utf-8 -*-
+"""
+UI 模板：起始页与威胁警告页（内嵌 HTML）
+"""
+import html as _html
+
+_SHIELD_SVG = (
+    '<svg viewBox="0 0 100 120" width="120" height="144">'
+    '<path d="M50 4 L92 18 V54 C92 82 74 104 50 116 C26 104 8 82 8 54 V18 Z" '
+    'fill="none" stroke="currentColor" stroke-width="7" stroke-linejoin="round"/>'
+    '<path d="M50 4 L92 18 V54 C92 82 74 104 50 116 C26 104 8 82 8 54 V18 Z" '
+    'fill="currentColor" opacity="0.14"/>'
+    '<circle cx="50" cy="52" r="17" fill="none" stroke="currentColor" stroke-width="6"/>'
+    '<path d="M41 52 L47 58 L60 44" fill="none" stroke="currentColor" stroke-width="7" '
+    'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+)
+
+
+def start_page_html() -> str:
+    """起始页"""
+    links = [
+        ("百度", "https://www.baidu.com"),
+        ("必应", "https://www.bing.com"),
+        ("GitHub", "https://github.com"),
+        ("B站", "https://www.bilibili.com"),
+        ("知乎", "https://www.zhihu.com"),
+        ("豆包", "https://www.doubao.com"),
+    ]
+    link_html = "".join(
+        f'<a class="chip" href="{_html.escape(u)}">{_html.escape(t)}</a>' for t, u in links
+    )
+
+    # 防护自测链接（黑名单拦截 / 启发式拦截）
+    test_links = [
+        ("黑名单拦截测试（Google 官方恶意测试域）", "http://malware.testing.google.test/"),
+        ("仿冒品牌拦截测试（.xyz 高风险域）", "http://secure-bank-login.xyz/"),
+        ("IP 直连拦截测试", "http://61.135.169.125/"),
+    ]
+    test_html = "".join(
+        f'<li><a href="{_html.escape(u)}">{_html.escape(t)}</a></li>' for t, u in test_links
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>SafeBrowse 起始页</title>
+<style>
+  body {{ margin:0; min-height:100vh; background:#0f1420; color:#e8edf7;
+        font-family:"Microsoft YaHei","Segoe UI",sans-serif;
+        display:flex; align-items:center; justify-content:center; }}
+  .wrap {{ max-width:640px; padding:40px 24px; text-align:center; }}
+  .shield {{ color:#3ddc97; }}
+  h1 {{ font-size:34px; margin:18px 0 8px; letter-spacing:2px; }}
+  h1 b {{ color:#3ddc97; }}
+  p.sub {{ color:#8fa0b8; margin:0 0 26px; font-size:14px; }}
+  .chips {{ display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin-bottom:30px; }}
+  .chip {{ color:#e8edf7; text-decoration:none; background:#1b2334; padding:9px 20px;
+          border-radius:20px; font-size:14px; border:1px solid #2a3550; }}
+  .chip:hover {{ background:#25304a; border-color:#3ddc97; }}
+  .test {{ text-align:left; background:#141b2a; border:1px solid #2a3550; border-radius:10px;
+          padding:14px 18px; font-size:13px; color:#8fa0b8; }}
+  .test h3 {{ margin:0 0 8px; color:#f0b35e; font-size:14px; }}
+  .test li {{ margin:4px 0; }}
+  .test a {{ color:#e8edf7; }}
+  .tip {{ margin-top:16px; font-size:12px; color:#5f6f8a; }}
+</style></head>
+<body><div class="wrap">
+  <div class="shield">{_SHIELD_SVG}</div>
+  <h1>Safe<b>Browse</b></h1>
+  <p class="sub">沙箱隔离 · 威胁拦截 · 下载检疫 · 应急熔断</p>
+  <div class="chips">{link_html}</div>
+  <div class="test">
+    <h3>防护自测（点击验证拦截，不会真正访问目标）</h3>
+    <ul>{test_html}</ul>
+  </div>
+  <div class="tip">所有下载先进入隔离区扫描；看门狗实时监控浏览器进程，异常时自动熔断。</div>
+</div></body></html>"""
+
+
+def warning_page_html(url: str, domain: str, reason: str, category: str,
+                      score: int, level_label: str) -> str:
+    """威胁警告页。url 用于"仍然访问"按钮。"""
+    safe_url = _html.escape(url)
+    safe_domain = _html.escape(domain or "")
+    safe_reason = _html.escape(reason)
+    safe_cat = _html.escape(category)
+    force_href = _html.escape(url + "#__safebrowse_force__")
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>已拦截 - SafeBrowse</title>
+<style>
+  body {{ margin:0; min-height:100vh; background:#1a0f12; color:#f3e9ec;
+        font-family:"Microsoft YaHei","Segoe UI",sans-serif;
+        display:flex; align-items:center; justify-content:center; }}
+  .wrap {{ max-width:600px; padding:36px 24px; text-align:center; }}
+  .shield {{ color:#ff5a5a; }}
+  .badge {{ display:inline-block; background:#ff5a5a; color:#1a0f12; font-weight:700;
+           padding:4px 14px; border-radius:14px; font-size:13px; letter-spacing:1px; }}
+  h1 {{ font-size:26px; margin:16px 0 6px; }}
+  .domain {{ color:#ff8a8a; word-break:break-all; font-size:16px; margin:8px 0 20px; }}
+  .box {{ background:#241318; border:1px solid #4a2430; border-radius:12px; padding:16px 20px;
+         text-align:left; font-size:14px; margin-bottom:22px; }}
+  .box div {{ margin:6px 0; }}
+  .k {{ color:#ffb3b3; }}
+  .btns {{ display:flex; gap:12px; justify-content:center; }}
+  .btn {{ text-decoration:none; padding:10px 22px; border-radius:8px; font-size:14px;
+         border:1px solid; }}
+  .back {{ color:#f3e9ec; border-color:#5a3540; background:#2a1820; }}
+  .force {{ color:#1a0f12; background:#ff5a5a; border-color:#ff5a5a; font-weight:600; }}
+  .tip {{ margin-top:16px; font-size:12px; color:#8f6f78; }}
+</style></head>
+<body><div class="wrap">
+  <div class="shield">{_SHIELD_SVG}</div>
+  <div class="badge">{level_label}</div>
+  <h1>访问已被 SafeBrowse 拦截</h1>
+  <div class="domain">{safe_domain}</div>
+  <div class="box">
+    <div><span class="k">原因：</span>{safe_reason}</div>
+    <div><span class="k">分类：</span>{safe_cat}（风险评分 {score}）</div>
+    <div><span class="k">地址：</span>{safe_url}</div>
+  </div>
+  <div class="btns">
+    <a class="btn back" href="javascript:history.back()">返回上一页</a>
+    <a class="btn force" href="{force_href}">仍然访问（风险自担）</a>
+  </div>
+  <div class="tip">本页面由本地防护引擎生成，未加载任何远程内容。</div>
+</div></body></html>"""

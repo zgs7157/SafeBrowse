@@ -1,0 +1,22 @@
+# 构建产物
+build/
+dist/
+installer/
+*.spec
+
+# 运行时数据
+logs/
+quarantine/
+downloads/
+profile/
+data/config.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# 测试临时产物
+tests/*.out
+tests/*.png
+tests/*.txt
