@@ -3,6 +3,7 @@
 一款自带**沙箱隔离 + 威胁拦截 + 下载检疫 + 应急熔断**的浏览器。
 即使误入危险网站、电脑即将中病毒，防护也会**自动启动并阻断**，而不是等病毒发作后才反应。
 
+- 开源仓库：<https://github.com/zgs7157/SafeBrowse>
 - 项目位置：`D:\SafeBrowse`
 - 运行环境：Windows + Python 3.14（本机 `C:\Python314`）
 - 浏览器内核：Chromium（QtWebEngine / PySide6 6.11.2，自带多进程沙箱）
@@ -107,10 +108,14 @@
 
 ## 四、自定义黑名单 / 白名单
 
-- 恶意域名黑名单：编辑 `data\blocklist.txt`，每行一个域名（`#` 为注释），
-  命中该域名及其任意子域。改完在浏览器点工具栏「⟳规则」即可生效，无需重启。
-- 可信白名单：编辑 `data\trusted.txt`，命中跳过仿冒类启发式检查，减少误报。
-- 灵敏度 / 开关：`browser\settings.py` 中 `SENSITIVITY`、`ENABLE_*`、`ALLOW_FORCE_VISIT` 等。
+- **图形界面方式（推荐）**：点击浏览器工具栏「⚙设置」，在「黑名单」「白名单」页
+  直接增删域名，「防护参数」页调整拦截阈值与开关；保存后立即生效并持久化
+  （写入 `data\config.json`，重启后保持）。
+- 手动编辑：恶意域名黑名单 `data\blocklist.txt`，每行一个域名（`#` 为注释），
+  命中该域名及其任意子域。改完点工具栏「⟳规则」或「⚙设置」保存即可生效，无需重启。
+- 可信白名单：`data\trusted.txt`，命中跳过仿冒类启发式检查，减少误报。
+- 灵敏度 / 开关：`browser\settings.py` 中 `SENSITIVITY`、`ENABLE_*`、`ALLOW_FORCE_VISIT` 等
+  （也可在「⚙设置 → 防护参数」里改，效果相同）。
 
 ---
 
