@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
-"""生成 SafeBrowse 盾牌图标 app.ico"""
+"""生成 SafeBrowse 盾牌图标 app.ico（输出到项目 assets 目录）"""
+import os
 from PIL import Image, ImageDraw
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "assets", "app.ico")
 
 SIZE = 256
 img = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
@@ -19,6 +23,6 @@ d.line([(62, 132), (108, 178), (194, 84)], fill=(255, 255, 255, 255), width=22,
        joint="curve")
 
 # 保存多尺寸 ico
-img.save(r"D:\SafeBrowse\assets\app.ico",
+img.save(OUT,
          sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)])
-print("icon saved")
+print("icon saved:", OUT)

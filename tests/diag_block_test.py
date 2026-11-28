@@ -5,7 +5,7 @@ import os
 import sys
 import time
 
-sys.path.insert(0, r"D:\SafeBrowse")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from browser import settings  # noqa: E402
 
 os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(settings.CHROMIUM_FLAGS)

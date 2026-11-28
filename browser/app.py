@@ -6,20 +6,34 @@ import json
 import os
 import time
 
-from PySide6.QtCore import QUrl, QTimer
-from PySide6.QtWidgets import (QLineEdit, QMainWindow, QMessageBox, QTabWidget,
-                               QToolBar, QLabel, QVBoxLayout, QWidget, QPushButton)
+from PySide6.QtCore import QUrl, QTimer, Qt, Signal
+from PySide6.QtWidgets import (QApplication, QLineEdit, QMainWindow, QMessageBox,
+                               QTabWidget, QToolBar, QLabel, QVBoxLayout, QWidget,
+                               QPushButton)
 
 from PySide6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEnginePage,
-                                     QWebEngineProfile)
+                                     QWebEngineProfile, QWebEngineScript,
+                                     QWebEngineSettings)
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
-from browser import settings, ui
+from browser import extensions, network_status, settings, ui
+from browser.extension_dialog import ExtensionDialog
 from browser.settings_dialog import SettingsDialog
-from shield.detector import ThreatDetector
-from shield import quarantine
+from shield.detector import ThreatDetector, ThreatResult
+from shield import feeds, gsb_sync, quarantine, safebrowsing
 
 FORCE_FRAGMENT = "#__safebrowse_force__"
+
+# 「流畅优先」档位注入的 CSS：压制动画、过渡、模糊（视频播放不受影响）
+PERF_SMOOTH_CSS = """
+*, *::before, *::after {
+  animation: none !important;
+  transition: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html, body { scroll-behavior: auto !important; }
+""".strip()
 
 
 class SafePage(QWebEnginePage):
@@ -88,21 +102,57 @@ class SafeWebView(QWebEngineView):
         return self._window.add_new_tab()
 
     def navigate_start(self):
-        self.page().setHtml(ui.start_page_html(), QUrl("safe-browse://start/"))
+        self.page().setHtml(ui.start_page_html(settings.SEARCH_URL),
+                            QUrl("safe-browse://start/"))
 
 
 class MainWindow(QMainWindow):
 
+    # 情报同步在后台线程跑，用信号把结果送回主线程再动界面
+    gsb_status_signal = Signal(dict)
+    gsb_hit_signal = Signal(str, str, object)
+    feed_status_signal = Signal(dict)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("SafeBrowse - 沙箱防护浏览器")
+        # 初始尺寸按可用屏幕折算（resize 收逻辑像素，屏幕高 DPI 时可用区可能是物理像素，
+        # 不折算会把窗口撑出屏幕，底部状态栏整条被裁掉看不见）
         self.resize(1280, 820)
+        try:
+            scr = QApplication.primaryScreen()
+            avail = scr.availableGeometry()
+            dpr = float(scr.devicePixelRatio() or 1.0)
+            # 预留窗口边框（左右约 16px）与标题栏（约 40px），都用物理像素
+            max_w = int((avail.width() - 16) / dpr)
+            max_h = int((avail.height() - 40) / dpr)
+            win_w = max(min(1280, max_w), 900)
+            win_h = max(min(820, max_h), 560)
+            self.resize(win_w, win_h)
+            self.move(max(0, int(avail.width() / dpr - win_w) // 2),
+                      max(0, int(avail.height() / dpr - win_h - 32) // 2))
+        except Exception:  # noqa: BLE001
+            pass
         self.detector = ThreatDetector()
+        self.gsb = None          # Google Safe Browsing 同步器（未启用时为 None）
+        self.feed = None         # 免费情报源同步器
+
+        # 网络加载状态（按标签页记录计时，用 id(view) 作键避免持有对象）
+        self._net_state = {}
+        self._net_current = {"state": network_status.STATE_IDLE,
+                             "elapsed": 0.0, "stalled": 0.0, "percent": 0}
 
         self._make_profile()
         self._build_ui()
+        self._setup_extension_scripts()   # 启用中的扩展 -> profile 常驻注入脚本
+        self._setup_perf_script()         # 流畅优先档位的 CSS 注入
         self._add_tab()          # 起始页
         self._update_tab_buttons()
+
+        # 每秒检查一次加载是否偏慢/卡住
+        self._net_timer = QTimer(self)
+        self._net_timer.timeout.connect(self._check_network)
+        self._net_timer.start(1000)
 
         # 心跳上报（看门狗据此判断浏览器存活）
         self._write_browser_pid()
@@ -113,6 +163,13 @@ class MainWindow(QMainWindow):
 
         self._blocked_count = 0
         self._suspicious_count = 0
+
+        # Google 情报：信号回主线程 + 按配置启动同步
+        self.gsb_status_signal.connect(self._apply_gsb_status)
+        self.gsb_hit_signal.connect(self._apply_gsb_hit)
+        self.feed_status_signal.connect(self._apply_feed_status)
+        self._setup_gsb()
+        self._setup_feed()
 
     # ---------------- 初始化 ----------------
     def _make_profile(self):
@@ -162,6 +219,10 @@ class MainWindow(QMainWindow):
         act_settings.setToolTip("设置：黑名单/白名单/阈值/开关")
         act_settings.triggered.connect(self._open_settings)
 
+        act_ext = tb.addAction("🧩扩展")
+        act_ext.setToolTip("扩展库：广告拦截 / 深色模式 / 护眼 / 阅读模式 / 截图 / 划词翻译")
+        act_ext.triggered.connect(self._open_extensions)
+
         # 安全状态指示
         self.shield_label = QLabel(" 安全 ")
         self.shield_label.setStyleSheet(
@@ -183,6 +244,30 @@ class MainWindow(QMainWindow):
         sb.addWidget(self.status_label, 1)
         sb.addPermanentWidget(self.count_label)
 
+        # 网络状态指示（点击给建议，像 QQ 浏览器的弱网提示）
+        self.net_label = QLabel("网络正常")
+        self.net_label.setStyleSheet("color:#2e9e63;padding:2px 8px;font-weight:600;")
+        self.net_label.setToolTip("点一下查看网络建议")
+        self.net_label.setCursor(Qt.PointingHandCursor)
+        self.net_label.mousePressEvent = lambda _e: self._show_network_hint()
+        sb.addPermanentWidget(self.net_label)
+
+        # 情报源状态（点击手动更新）
+        self.feed_label = QLabel("情报源 未同步")
+        self.feed_label.setStyleSheet("color:#8a949e;padding:2px 8px;")
+        self.feed_label.setToolTip("点一下立即更新免费情报源（钓鱼/恶意域名台账）")
+        self.feed_label.setCursor(Qt.PointingHandCursor)
+        self.feed_label.mousePressEvent = lambda _e: self._feed_sync_now()
+        sb.addPermanentWidget(self.feed_label)
+
+        # Google 情报状态（点击手动同步）
+        self.gsb_label = QLabel("Google 情报 未启用")
+        self.gsb_label.setStyleSheet("color:#8a949e;padding:2px 8px;")
+        self.gsb_label.setToolTip("点一下立即同步 Google Safe Browsing 情报")
+        self.gsb_label.setCursor(Qt.PointingHandCursor)
+        self.gsb_label.mousePressEvent = lambda _e: self._gsb_sync_now()
+        sb.addPermanentWidget(self.gsb_label)
+
     # ---------------- 标签页管理 ----------------
     def current_view(self) -> SafeWebView:
         return self.tabs.currentWidget()
@@ -196,10 +281,14 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(index)
         view.titleChanged.connect(lambda t, v=view: self._update_tab_title(v, t))
         view.urlChanged.connect(lambda u, v=view: self._on_url_changed(v, u))
+        self._wire_network_status(view)
         if url is not None and not url.isEmpty():
             view.load(url)
+        elif settings.START_PAGE_MODE == "url" and settings.START_PAGE_URL:
+            view.load(QUrl(settings.START_PAGE_URL))
         else:
             view.navigate_start()
+        self._apply_view_prefs(view)
         self._update_tab_buttons()
         return view
 
@@ -248,6 +337,8 @@ class MainWindow(QMainWindow):
         else:
             self.address.setText(s)
             self._set_shield_state(self.detector.check_url(s).level)
+            if self.gsb:
+                self.gsb.note_visit(s)
 
     # ---------------- 导航 ----------------
     def _navigate(self):
@@ -265,8 +356,411 @@ class MainWindow(QMainWindow):
     def _open_settings(self):
         dlg = SettingsDialog(self.detector, self)
         if dlg.exec():
+            self._apply_browser_prefs()
+            self._setup_gsb()
+            self._setup_feed()
             self.statusBar().showMessage(
-                "设置已保存：规则已热加载，阈值/开关立即生效", 5000)
+                "设置已保存：规则已热加载，阈值/开关/浏览偏好立即生效", 5000)
+
+    # ---------------- 免费威胁情报源 ----------------
+    def _setup_feed(self):
+        """按当前配置创建/重建情报源同步器"""
+        if self.feed:
+            try:
+                self.feed.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self.feed = None
+        if not settings.ENABLE_FEED:
+            self.feed_label.setText("情报源 已关闭")
+            self.feed_label.setStyleSheet("color:#8a949e;padding:2px 8px;")
+            return
+        self.feed = feeds.FeedSync(
+            interval_hours=settings.FEED_INTERVAL_HOURS,
+            timeout=settings.FEED_TIMEOUT,
+            on_status=self._on_feed_status,
+            hits_file=settings.FEED_HITS_FILE)
+        # 启动时先按磁盘上已有快照显示条数
+        n = self.detector.feed_count
+        self._apply_feed_status({"state": "idle", "domains": n, "last_sync": 0,
+                                 "sources": [], "error": ""})
+        self.feed.start()
+
+    def _on_feed_status(self, status: dict):
+        self.feed_status_signal.emit(dict(status))
+
+    def _apply_feed_status(self, status: dict):
+        if not hasattr(self, "feed_label"):
+            return
+        state = status.get("state")
+        self.feed_label.setText(feeds.status_text(status))
+        color = {"ok": "#2e9e63", "error": "#c0392b",
+                 "syncing": "#2f6fd0"}.get(state, "#8a949e")
+        self.feed_label.setStyleSheet(f"color:{color};padding:2px 8px;")
+        if state == "ok":
+            # 快照换了就热加载，立刻用新名单拦截
+            try:
+                self.detector.reload()
+            except Exception:  # noqa: BLE001
+                pass
+            src = "、".join(status.get("sources") or [])
+            self.feed_label.setToolTip(
+                f"已更新：{status.get('domains', 0):,} 条\n{src}\n点一下立即更新")
+        elif state == "error":
+            self.feed_label.setToolTip(
+                f"更新失败：{status.get('error') or ''}\n点一下重试")
+        else:
+            self.feed_label.setToolTip(
+                f"本地已有 {status.get('domains', 0):,} 条\n点一下立即更新")
+
+    def _feed_sync_now(self):
+        if not self.feed:
+            QMessageBox.information(
+                self, "情报源已关闭",
+                "请到 设置 → 威胁情报 勾选「启用免费威胁情报源」。\n\n"
+                "这个功能不需要任何账号或 Key，直接下载公开的钓鱼/恶意域名台账。")
+            return
+        self.feed.sync_now(blocking=False)
+        self.statusBar().showMessage("正在更新威胁情报源…", 3000)
+
+    # ---------------- Google Safe Browsing 情报 ----------------
+    def _setup_gsb(self):
+        """按当前配置创建/重建情报同步器（保存设置后调用）"""
+        if self.gsb:
+            try:
+                self.gsb.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self.gsb = None
+        if not (settings.ENABLE_GSB and settings.GSB_API_KEY):
+            self.gsb_label.setText("Google 情报 未启用")
+            self.gsb_label.setStyleSheet("color:#8a949e;padding:2px 8px;")
+            self.gsb_label.setToolTip(
+                "未启用：设置 → 威胁情报 里填入 API Key 并勾选启用")
+            return
+        client = safebrowsing.SafeBrowsingClient(
+            settings.GSB_API_KEY, settings.GSB_PROXY, settings.GSB_TIMEOUT)
+        self.gsb = gsb_sync.GsbSync(
+            client, self.detector,
+            interval_minutes=settings.GSB_INTERVAL_MINUTES,
+            on_status=self._on_gsb_status,
+            on_hit=self._on_gsb_hit)
+        self.gsb.start()
+        self._on_gsb_status(self.gsb.status)
+
+    def _on_gsb_status(self, status: dict):
+        """后台线程回调：只转发信号，不在子线程碰界面"""
+        self.gsb_status_signal.emit(dict(status))
+
+    def _apply_gsb_status(self, status: dict):
+        if not hasattr(self, "gsb_label"):
+            return
+        self.gsb_label.setText(gsb_sync.status_text(status))
+        state = status.get("state")
+        color = {"ok": "#2e9e63", "error": "#c0392b",
+                 "syncing": "#2f6fd0"}.get(state, "#8a949e")
+        self.gsb_label.setStyleSheet(f"color:{color};padding:2px 8px;")
+        if state == "error":
+            err = status.get("error") or ""
+            self.gsb_label.setToolTip(f"同步失败：{err}\n点一下重试")
+        elif state == "ok":
+            ts = status.get("last_sync") or 0
+            self.gsb_label.setToolTip(
+                time.strftime("上次同步 %H:%M:%S\n", time.localtime(ts))
+                + f"本轮校验 {status.get('checked', 0)} 条，新命中 {status.get('hits', 0)} 条\n"
+                + "点一下立即同步")
+
+    def _on_gsb_hit(self, host: str, url: str, threats):
+        """后台线程回调：转发信号"""
+        self.gsb_hit_signal.emit(host or "", url or "", list(threats or []))
+
+    def _apply_gsb_hit(self, host: str, url: str, threats):
+        """情报命中一条：当前页正好是该站点则立即跳拦截页"""
+        try:
+            view = self.tabs.currentWidget()
+            if view and host and host in view.url().toString().lower():
+                kinds = "、".join(threats) or "未知类型"
+                self._block_and_warn(
+                    url,
+                    ThreatResult(level=2,
+                                 reason=f"Google Safe Browsing 标记为危险站点（{kinds}）",
+                                 category="gsb", domain=host, url=url, score=100))
+        except Exception:  # noqa: BLE001
+            pass
+        self.statusBar().showMessage(
+            f"Google 情报命中：{host} 已加入本地拦截名单", 6000)
+
+    def _gsb_sync_now(self):
+        if not self.gsb:
+            QMessageBox.information(
+                self, "Google 情报未启用",
+                "请到 设置 → 威胁情报 填写 API Key 并勾选启用。\n\n"
+                "说明：Google Safe Browsing v5 需要 API Key，"
+                "在 Google Cloud Console 启用 “Safe Browsing API” 后创建即可。")
+            return
+        self.gsb.sync_now(blocking=False)
+        self.statusBar().showMessage("正在同步 Google 情报…", 3000)
+
+    # ---------------- 浏览偏好（脚本 / 图片 / 缩放） ----------------
+    def _apply_view_prefs(self, view):
+        """把脚本、图片、缩放偏好应用到单个标签页"""
+        try:
+            st = view.page().settings()
+            st.setAttribute(
+                QWebEngineSettings.WebAttribute.JavascriptEnabled,
+                settings.ENABLE_JS)
+            st.setAttribute(
+                QWebEngineSettings.WebAttribute.AutoLoadImages,
+                settings.ENABLE_IMAGES)
+            # 性能档位：流畅优先关掉 WebGL / 2D 加速 / 平滑滚动
+            smooth = settings.PERF_MODE == "smooth"
+            qs = QWebEngineSettings.WebAttribute
+            st.setAttribute(qs.WebGLEnabled, not smooth)
+            st.setAttribute(qs.Accelerated2dCanvasEnabled, not smooth)
+            st.setAttribute(qs.ScrollAnimatorEnabled, not smooth)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            view.setZoomFactor(settings.PAGE_ZOOM)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _apply_browser_prefs(self):
+        for i in range(self.tabs.count()):
+            w = self.tabs.widget(i)
+            if w is not None:
+                self._apply_view_prefs(w)
+        self._apply_perf_mode()
+
+    # ---------------- 扩展库（内置注入式扩展） ----------------
+    def _setup_extension_scripts(self):
+        """启用中的样式类扩展 -> profile 常驻脚本（新页面自动注入）"""
+        try:
+            coll = self.profile.scripts()
+        except Exception:  # noqa: BLE001
+            return
+        # 先移除本应用管理的旧脚本，避免重复或残留
+        try:
+            for s in list(coll.toList()):
+                if s.name().startswith("sb-ext-"):
+                    coll.remove(s)
+        except Exception:  # noqa: BLE001
+            pass
+        for ext in extensions.EXTENSIONS:
+            if ext["kind"] != "style" or ext["id"] not in settings.ENABLED_EXTENSIONS:
+                continue
+            try:
+                s = QWebEngineScript()
+                s.setName(extensions.profile_script_name(ext["id"]))
+                s.setSourceCode(extensions.style_script(ext))
+                s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+                s.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
+                s.setRunsOnSubFrames(False)
+                coll.insert(s)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _apply_extensions(self):
+        """设置变更后：重建常驻脚本，并立刻作用于已打开的标签页"""
+        self._setup_extension_scripts()
+        for i in range(self.tabs.count()):
+            view = self.tabs.widget(i)
+            if view is None:
+                continue
+            for ext in extensions.EXTENSIONS:
+                if ext["kind"] != "style":
+                    continue
+                if ext["id"] in settings.ENABLED_EXTENSIONS:
+                    code = extensions.style_script(ext)
+                else:
+                    code = extensions.removal_script(ext["id"])
+                try:
+                    view.page().runJavaScript(code)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _open_extensions(self):
+        dlg = ExtensionDialog(self)
+        if dlg.exec():
+            settings.ENABLED_EXTENSIONS = dlg.enabled_ids()
+            self._apply_extensions()
+            self._persist_extensions()
+            on = len(settings.ENABLED_EXTENSIONS)
+            self.statusBar().showMessage(f"扩展已应用（启用 {on} 项）", 4000)
+
+    def _persist_extensions(self):
+        """只更新 config.json 里的 enabled_extensions，不影响其它设置"""
+        cfg = {}
+        try:
+            if os.path.exists(settings.USER_CONFIG_FILE):
+                with open(settings.USER_CONFIG_FILE, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+        except (OSError, ValueError):
+            cfg = {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        cfg["enabled_extensions"] = settings.ENABLED_EXTENSIONS
+        try:
+            os.makedirs(settings.DATA_DIR, exist_ok=True)
+            with open(settings.USER_CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+
+    def _run_extension_action(self, ext_id):
+        """执行动作型扩展：网页截图 / 划词翻译"""
+        view = self.current_view()
+        if view is None:
+            return
+        if ext_id == "screenshot":
+            os.makedirs(settings.DOWNLOADS_DIR, exist_ok=True)
+            name = "screenshot_" + time.strftime("%Y%m%d_%H%M%S") + ".png"
+            path = os.path.join(settings.DOWNLOADS_DIR, name)
+            ok = view.grab().save(path)
+            self.statusBar().showMessage(
+                f"截图已保存：{path}" if ok else "截图失败（页面可能未渲染完成）", 6000)
+        elif ext_id == "translate":
+            view.page().runJavaScript(
+                "window.getSelection().toString()", self._open_translate)
+
+    def _open_translate(self, text):
+        text = (text or "").strip()
+        if not text:
+            self.statusBar().showMessage("请先在网页上选中要翻译的文字，再点「执行」", 5000)
+            return
+        self._add_tab(QUrl(extensions.translate_url(text[:2000])))
+
+    # ---------------- 网络加载状态（弱网提示） ----------------
+    def _wire_network_status(self, view):
+        view.loadStarted.connect(lambda v=view: self._on_load_started(v))
+        view.loadProgress.connect(lambda p, v=view: self._on_load_progress(v, p))
+        view.loadFinished.connect(lambda ok, v=view: self._on_load_finished(v, ok))
+
+    def _on_load_started(self, view):
+        self._net_state[id(view)] = {"start": time.time(), "last": time.time(),
+                                     "pct": 0, "loading": True}
+        if view is self.current_view():
+            self._set_net_display(network_status.STATE_LOADING, 0, 0.0, 0.0)
+
+    def _on_load_progress(self, view, pct):
+        st = self._net_state.get(id(view))
+        if not st or not st.get("loading"):
+            return
+        st["pct"] = pct
+        st["last"] = time.time()
+        if view is self.current_view():
+            self._set_net_display(network_status.STATE_LOADING, pct,
+                                  time.time() - st["start"], 0.0)
+
+    def _on_load_finished(self, view, ok):
+        st = self._net_state.get(id(view))
+        if not st:
+            return
+        st["loading"] = False
+        elapsed = time.time() - st["start"]
+        if view is self.current_view():
+            state = (network_status.STATE_DONE if ok
+                     else network_status.STATE_STALLED)
+            self._set_net_display(state, 100, elapsed, 0.0)
+            QTimer.singleShot(4000, self._reset_net_display)
+
+    def _reset_net_display(self):
+        view = self.current_view()
+        st = self._net_state.get(id(view)) if view is not None else None
+        if st and st.get("loading"):
+            return
+        self._set_net_display(network_status.STATE_IDLE)
+
+    def _check_network(self):
+        """每秒检查当前标签页：耗时长或进度停滞 -> 提示"""
+        view = self.current_view()
+        st = self._net_state.get(id(view)) if view is not None else None
+        if not st or not st.get("loading"):
+            return
+        elapsed = time.time() - st["start"]
+        stalled = time.time() - st["last"]
+        state = network_status.judge(elapsed, stalled)
+        self._set_net_display(state, st["pct"], elapsed, stalled)
+
+    def _set_net_display(self, state, percent=0, elapsed=0.0, stalled_for=0.0):
+        self._net_current = {"state": state, "elapsed": elapsed,
+                             "stalled": stalled_for, "percent": percent}
+        if not settings.ENABLE_NET_HINT:
+            self.net_label.setText("")
+            return
+        text, color = network_status.label_text(state, percent, elapsed, stalled_for)
+        self.net_label.setText(text)
+        self.net_label.setStyleSheet(
+            f"color:{color};padding:2px 8px;font-weight:600;")
+        hint = network_status.need_hint(state)
+        self.net_label.setToolTip("点击查看网络建议" if hint else "点一下查看网络建议")
+        self.net_label.setCursor(Qt.PointingHandCursor if hint else Qt.ArrowCursor)
+
+    def _show_network_hint(self):
+        cur = self._net_current or {}
+        state = cur.get("state", network_status.STATE_IDLE)
+        title, body, tips = network_status.hint_text(
+            state, cur.get("elapsed", 0.0), cur.get("stalled", 0.0))
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setIcon(QMessageBox.Warning if network_status.need_hint(state)
+                    else QMessageBox.Information)
+        box.setText(body)
+        box.setInformativeText("建议：\n" + "\n".join(f"· {t}" for t in tips))
+        b_speed = box.addButton("测一下网速", QMessageBox.ActionRole)
+        b_reload = box.addButton("重新加载", QMessageBox.ActionRole)
+        box.addButton("知道了", QMessageBox.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is b_speed:
+            self._add_tab(QUrl("https://www.speedtest.cn/"))
+        elif clicked is b_reload:
+            view = self.current_view()
+            if view is not None:
+                view.reload()
+
+    # ---------------- 页面性能档位 ----------------
+    def _setup_perf_script(self):
+        """流畅优先 -> profile 常驻 CSS 注入（sb-perf- 前缀，与扩展脚本互不干扰）"""
+        try:
+            coll = self.profile.scripts()
+        except Exception:  # noqa: BLE001
+            return
+        try:
+            for s in list(coll.toList()):
+                if s.name().startswith("sb-perf-"):
+                    coll.remove(s)
+        except Exception:  # noqa: BLE001
+            pass
+        if settings.PERF_MODE != "smooth":
+            return
+        try:
+            s = QWebEngineScript()
+            s.setName("sb-perf-smooth")
+            s.setSourceCode(
+                extensions.style_script({"id": "perf", "css": PERF_SMOOTH_CSS}))
+            s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+            s.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
+            s.setRunsOnSubFrames(False)
+            coll.insert(s)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _apply_perf_mode(self):
+        """切档后立即作用于已打开的标签页"""
+        self._setup_perf_script()
+        code = (extensions.style_script({"id": "perf", "css": PERF_SMOOTH_CSS})
+                if settings.PERF_MODE == "smooth"
+                else extensions.removal_script("perf"))
+        for i in range(self.tabs.count()):
+            view = self.tabs.widget(i)
+            if view is None:
+                continue
+            self._apply_view_prefs(view)
+            try:
+                view.page().runJavaScript(code)
+            except Exception:  # noqa: BLE001
+                pass
 
     # ---------------- 安全状态展示 ----------------
     def _set_shield_state(self, level):
@@ -379,6 +873,13 @@ class MainWindow(QMainWindow):
             pass
 
     def closeEvent(self, event):
+        try:
+            if self.gsb:
+                self.gsb.stop()
+            if self.feed:
+                self.feed.stop()
+        except Exception:  # noqa: BLE001
+            pass
         # 正常退出标记：看门狗据此结束自己，而不是触发应急
         try:
             os.makedirs(settings.LOG_DIR, exist_ok=True)

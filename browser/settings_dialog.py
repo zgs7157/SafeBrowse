@@ -1,18 +1,32 @@
 # -*- coding: utf-8 -*-
-"""
-设置对话框：黑名单/白名单编辑、威胁阈值、防护开关
+r"""
+设置对话框：黑名单/白名单编辑、威胁阈值、防护开关、通用与浏览控制
 所有修改保存后立即热加载并持久化到 data\config.json
 """
 import json
 import re
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QDialog, QGridLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget, QMessageBox,
-                               QPushButton, QSpinBox, QTabWidget, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog,
+                               QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QMessageBox, QPushButton, QSpinBox,
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from browser import settings
+
+# 内置搜索引擎（模板中 {q} 会被替换为关键词）
+_SEARCH_ENGINES = [
+    ("必应（Bing）", "https://www.bing.com/search?q={q}"),
+    ("百度", "https://www.baidu.com/s?wd={q}"),
+    ("Google", "https://www.google.com/search?q={q}"),
+]
+_ZOOM_OPTIONS = [("100%", 1.0), ("110%", 1.1), ("125%", 1.25),
+                 ("150%", 1.5), ("175%", 1.75)]
+_PERF_OPTIONS = [
+    ("画质优先（保留动画、模糊与 WebGL）", "quality"),
+    ("平衡（推荐，默认）", "balanced"),
+    ("流畅优先（关动画/模糊/WebGL，视频站卡顿时用）", "smooth"),
+]
 
 _DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9.\-]*[a-z0-9])?$", re.IGNORECASE)
 
@@ -151,6 +165,9 @@ class SettingsDialog(QDialog):
         tabs.addTab(self.tab_block, "黑名单")
         tabs.addTab(self.tab_trust, "白名单")
         tabs.addTab(self._build_params_tab(), "防护参数")
+        tabs.addTab(self._build_intel_tab(), "威胁情报")
+        tabs.addTab(self._build_general_tab(), "通用")
+        tabs.addTab(self._build_browse_tab(), "浏览控制")
         lay.addWidget(tabs, 1)
 
         btns = QHBoxLayout()
@@ -208,6 +225,340 @@ class SettingsDialog(QDialog):
         grid.setColumnStretch(1, 1)
         return w
 
+    # ---- 通用页：启动页 / 搜索引擎 / 下载目录 ----
+    def _build_general_tab(self):
+        w = QWidget()
+        grid = QGridLayout(w)
+
+        grid.addWidget(QLabel("启动时打开"), 0, 0)
+        self.combo_start = QComboBox()
+        self.combo_start.addItem("内置起始页", "start")
+        self.combo_start.addItem("自定义网址", "url")
+        if settings.START_PAGE_MODE == "url" and settings.START_PAGE_URL:
+            self.combo_start.setCurrentIndex(1)
+        grid.addWidget(self.combo_start, 0, 1)
+
+        self.edit_start_url = QLineEdit(settings.START_PAGE_URL)
+        self.edit_start_url.setPlaceholderText("自定义启动网址，如 https://www.baidu.com")
+        grid.addWidget(self.edit_start_url, 1, 0, 1, 2)
+
+        grid.addWidget(QLabel("搜索引擎（起始页搜索框）"), 2, 0)
+        self.combo_engine = QComboBox()
+        for name, tpl in _SEARCH_ENGINES:
+            self.combo_engine.addItem(name, tpl)
+        self.combo_engine.addItem("自定义", "__custom__")
+        idx = 0
+        for i, (_n, tpl) in enumerate(_SEARCH_ENGINES):
+            if settings.SEARCH_URL == tpl:
+                idx = i
+                break
+        else:
+            idx = self.combo_engine.count() - 1     # 自定义
+        self.combo_engine.setCurrentIndex(idx)
+        grid.addWidget(self.combo_engine, 2, 1)
+
+        self.edit_engine_custom = QLineEdit(
+            "" if settings.SEARCH_URL in [t for _n, t in _SEARCH_ENGINES]
+            else settings.SEARCH_URL)
+        self.edit_engine_custom.setPlaceholderText(
+            "自定义模板，必须包含 {q}，如 https://example.com/search?q={q}")
+        grid.addWidget(self.edit_engine_custom, 3, 0, 1, 2)
+
+        grid.addWidget(QLabel("下载保存目录（检疫放行后的文件）"), 4, 0)
+        dir_row = QHBoxLayout()
+        self.edit_download_dir = QLineEdit(settings.DOWNLOADS_DIR)
+        dir_row.addWidget(self.edit_download_dir, 1)
+        btn_browse = QPushButton("浏览…")
+        btn_browse.clicked.connect(self._pick_download_dir)
+        dir_row.addWidget(btn_browse)
+        grid.addLayout(dir_row, 4, 1)
+
+        tip = QLabel("自定义启动网址留空时仍使用内置起始页；搜索模板必须包含 {q}；"
+                     "下载目录不存在会自动创建。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#667;font-size:12px;")
+        grid.addWidget(tip, 5, 0, 1, 2)
+        grid.setColumnStretch(1, 1)
+
+        self.combo_start.currentIndexChanged.connect(self._sync_general_state)
+        self.combo_engine.currentIndexChanged.connect(self._sync_general_state)
+        self._sync_general_state()
+        return w
+
+    def _sync_general_state(self):
+        self.edit_start_url.setEnabled(self.combo_start.currentData() == "url")
+        self.edit_engine_custom.setEnabled(
+            self.combo_engine.currentData() == "__custom__")
+
+    def _pick_download_dir(self):
+        d = QFileDialog.getExistingDirectory(
+            self, "选择下载保存目录", self.edit_download_dir.text().strip() or "")
+        if d:
+            self.edit_download_dir.setText(d)
+
+    # ---- 浏览控制页：脚本 / 图片 / 缩放 / 清除数据 ----
+    def _build_browse_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+
+        self.cb_js = QCheckBox("启用 JavaScript（关闭后网页脚本无法运行，更安全，"
+                               "但部分网站会显示异常）")
+        self.cb_js.setChecked(settings.ENABLE_JS)
+        lay.addWidget(self.cb_js)
+
+        self.cb_images = QCheckBox("加载网页图片（关闭可省流量并阻止追踪像素，"
+                                   "图片会显示为占位）")
+        self.cb_images.setChecked(settings.ENABLE_IMAGES)
+        lay.addWidget(self.cb_images)
+
+        zoom_row = QHBoxLayout()
+        zoom_row.addWidget(QLabel("页面缩放比例"))
+        self.combo_zoom = QComboBox()
+        for label, factor in _ZOOM_OPTIONS:
+            self.combo_zoom.addItem(label, factor)
+        for i, (_l, f) in enumerate(_ZOOM_OPTIONS):
+            if abs(f - settings.PAGE_ZOOM) < 0.001:
+                self.combo_zoom.setCurrentIndex(i)
+                break
+        zoom_row.addWidget(self.combo_zoom)
+        zoom_row.addStretch(1)
+        lay.addLayout(zoom_row)
+
+        lay.addSpacing(10)
+        perf_row = QHBoxLayout()
+        perf_row.addWidget(QLabel("页面性能档位"))
+        self.combo_perf = QComboBox()
+        for label, key in _PERF_OPTIONS:
+            self.combo_perf.addItem(label, key)
+        for i, (_l, key) in enumerate(_PERF_OPTIONS):
+            if key == settings.PERF_MODE:
+                self.combo_perf.setCurrentIndex(i)
+                break
+        perf_row.addWidget(self.combo_perf)
+        perf_row.addStretch(1)
+        lay.addLayout(perf_row)
+
+        perf_tip = QLabel("流畅优先会关闭动画、过渡、背景模糊与 WebGL/2D 加速，"
+                          "适合 B 站、抖音这类重动效页面在弱机或弱网下滚动卡顿时使用；"
+                          "视频本身仍可正常播放。")
+        perf_tip.setWordWrap(True)
+        perf_tip.setStyleSheet("color:#667;font-size:12px;")
+        lay.addWidget(perf_tip)
+
+        lay.addSpacing(10)
+        self.cb_net_hint = QCheckBox("加载偏慢时在状态栏提示，并给出网络建议"
+                                     "（切流量 / 测网速 / 重试）")
+        self.cb_net_hint.setChecked(settings.ENABLE_NET_HINT)
+        lay.addWidget(self.cb_net_hint)
+
+        lay.addSpacing(8)
+        btn_clear = QPushButton("清除浏览数据")
+        btn_clear.clicked.connect(self._clear_browsing_data)
+        lay.addWidget(btn_clear, 0, Qt.AlignLeft)
+
+        tip = QLabel("清除浏览数据会清空 HTTP 缓存与下载隔离区（含已封锁文件），"
+                     "不影响黑/白名单与设置。脚本/图片/缩放设置保存后对所有标签页立即生效。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#667;font-size:12px;")
+        lay.addWidget(tip)
+        lay.addStretch(1)
+        return w
+
+    def _clear_browsing_data(self):
+        ret = QMessageBox.question(
+            self, "清除浏览数据",
+            "将清除：\n"
+            "· HTTP 缓存（浏览器缓存目录）\n"
+            "· 下载隔离区内的全部文件（包括已封锁文件）\n\n"
+            "此操作不可恢复，是否继续？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ret != QMessageBox.Yes:
+            return
+
+        notes = []
+        # 1) HTTP 缓存：优先用 Qt 接口（运行中删目录会被占用）
+        prof = getattr(self.parent(), "profile", None)
+        if prof is not None:
+            try:
+                prof.clearHttpCache()
+                notes.append("HTTP 缓存已清除")
+            except Exception:  # noqa: BLE001
+                notes.append("HTTP 缓存清除失败（可能被占用）")
+        else:
+            notes.append("HTTP 缓存未清除（未找到浏览器配置）")
+
+        # 2) 隔离区文件
+        import os
+        import shutil
+        import stat
+        n = 0
+        failed = 0
+        qdir = settings.QUARANTINE_DIR
+        if os.path.isdir(qdir):
+            for name in os.listdir(qdir):
+                p = os.path.join(qdir, name)
+                try:
+                    if os.path.isdir(p):
+                        shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        try:
+                            os.chmod(p, stat.S_IWRITE)
+                        except OSError:
+                            pass
+                        os.remove(p)
+                    n += 1
+                except OSError:
+                    failed += 1
+        notes.append(f"隔离区已清理 {n} 个文件" + (f"，{failed} 个占用未删除" if failed else ""))
+
+        QMessageBox.information(self, "清除完成", "\n".join(notes))
+
+    # ---- 威胁情报页（免费情报源 + Google Safe Browsing） ----
+    def _build_intel_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+
+        # —— 免费情报源（不需要账号）——
+        self.cb_feed = QCheckBox("启用免费威胁情报源（钓鱼 / 恶意域名台账，无需账号）")
+        self.cb_feed.setChecked(settings.ENABLE_FEED)
+        lay.addWidget(self.cb_feed)
+
+        row_feed = QHBoxLayout()
+        row_feed.addWidget(QLabel("更新间隔（小时）"))
+        self.spin_feed_interval = QSpinBox()
+        self.spin_feed_interval.setRange(1, 72)
+        self.spin_feed_interval.setValue(int(settings.FEED_INTERVAL_HOURS))
+        row_feed.addWidget(self.spin_feed_interval)
+        self.lbl_feed_hits = QLabel()
+        self.lbl_feed_hits.setStyleSheet("color:#2e9e63;font-weight:600;")
+        row_feed.addWidget(self.lbl_feed_hits, 1)
+        lay.addLayout(row_feed)
+
+        tip_feed = QLabel(
+            "内置源：Phishing Army（社区钓鱼域名台账）、URLhaus 镜像（恶意 URL 衍生域名）。\n"
+            "均为公开纯文本列表，直接 GET 下载，不需要注册、不需要 API Key、不占配额。\n"
+            "下载后合并写成 data\\feed_hits.txt，浏览器立即按新名单拦截；断网也照旧生效。")
+        tip_feed.setWordWrap(True)
+        tip_feed.setStyleSheet("color:#666;background:#f2f8f4;padding:10px;border-radius:6px;")
+        lay.addWidget(tip_feed)
+
+        line = QLabel("———— 以下为 Google Safe Browsing（可选，需要 API Key）————")
+        line.setStyleSheet("color:#999;padding:6px 0;")
+        lay.addWidget(line)
+
+        self.cb_gsb = QCheckBox("启用 Google Safe Browsing 定时情报同步")
+        self.cb_gsb.setChecked(settings.ENABLE_GSB)
+        lay.addWidget(self.cb_gsb)
+
+        grid = QGridLayout()
+        grid.addWidget(QLabel("API Key"), 0, 0)
+        self.edit_key = QLineEdit(settings.GSB_API_KEY)
+        self.edit_key.setEchoMode(QLineEdit.Password)
+        self.edit_key.setPlaceholderText("在 Google Cloud Console 启用 Safe Browsing API 后创建")
+        grid.addWidget(self.edit_key, 0, 1)
+
+        grid.addWidget(QLabel("代理"), 1, 0)
+        self.edit_gsb_proxy = QLineEdit(settings.GSB_PROXY)
+        self.edit_gsb_proxy.setPlaceholderText("留空=跟随系统代理；例 http://127.0.0.1:7897")
+        grid.addWidget(self.edit_gsb_proxy, 1, 1)
+
+        grid.addWidget(QLabel("同步间隔（分钟）"), 2, 0)
+        self.spin_gsb_interval = QSpinBox()
+        self.spin_gsb_interval.setRange(5, 1440)
+        self.spin_gsb_interval.setValue(int(settings.GSB_INTERVAL_MINUTES))
+        grid.addWidget(self.spin_gsb_interval, 2, 1)
+        lay.addLayout(grid)
+
+        row = QHBoxLayout()
+        self.btn_gsb_test = QPushButton("测试连接")
+        self.btn_gsb_test.clicked.connect(self._test_gsb)
+        row.addWidget(self.btn_gsb_test)
+        self.lbl_gsb_state = QLabel("")
+        self.lbl_gsb_state.setStyleSheet("color:#555;")
+        row.addWidget(self.lbl_gsb_state, 1)
+        lay.addLayout(row)
+
+        tip = QLabel(
+            "工作原理：Google Safe Browsing v4 已弃用，现用 v5 的 urls:search 接口\n"
+            "（GET https://safebrowsing.googleapis.com/v5/urls:search，单次最多 50 个网址）。\n"
+            "开启后按间隔把访问过的网址批量送检；命中项写入 data\\gsb_hits.txt 并立即生效，\n"
+            "之后离线也照本地名单拦截。Google 不提供明文本地黑名单下载，\n"
+            "因此这里是“定时同步 + 本地固化”，与手工黑名单共同组成拦截依据。\n"
+            "国内直连不通，请在代理里填本机代理端口。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#666;background:#f6f7f9;padding:10px;border-radius:6px;")
+        lay.addWidget(tip)
+
+        self.lbl_gsb_hits = QLabel()
+        self.lbl_gsb_hits.setStyleSheet("color:#2e9e63;font-weight:600;")
+        lay.addWidget(self.lbl_gsb_hits)
+        lay.addStretch(1)
+        self._refresh_gsb_hits()
+        self._refresh_feed_hits()
+        return w
+
+    def _refresh_feed_hits(self):
+        try:
+            with open(settings.FEED_HITS_FILE, "r", encoding="utf-8") as f:
+                n = len([x for x in f if x.strip() and not x.strip().startswith("#")])
+        except OSError:
+            n = 0
+        self.lbl_feed_hits.setText(f"本地情报名单：{n:,} 条")
+
+    def _refresh_gsb_hits(self):
+        try:
+            with open(settings.GSB_HITS_FILE, "r", encoding="utf-8") as f:
+                n = len([x for x in f if x.strip() and not x.strip().startswith("#")])
+        except OSError:
+            n = 0
+        self.lbl_gsb_hits.setText(f"已固化到本地的 Google 命中域名：{n} 条")
+
+    def _test_gsb(self):
+        """用当前输入的 key/代理做一次真实查询（后台线程，避免卡界面）"""
+        import threading
+
+        from PySide6.QtCore import QTimer
+
+        from shield import safebrowsing
+
+        key = self.edit_key.text().strip()
+        if not key:
+            QMessageBox.warning(self, "缺少 API Key",
+                                "请先填写 Google Safe Browsing 的 API Key。")
+            return
+        client = safebrowsing.SafeBrowsingClient(
+            key, self.edit_gsb_proxy.text().strip(), settings.GSB_TIMEOUT)
+        self.btn_gsb_test.setEnabled(False)
+        self.lbl_gsb_state.setText("正在连接 Google…")
+        self.lbl_gsb_state.setStyleSheet("color:#555;")
+        box = {"done": False, "result": None}
+
+        def work():
+            box["result"] = client.search(["http://malware.testing.google.test/"])
+            box["done"] = True
+
+        threading.Thread(target=work, daemon=True).start()
+
+        timer = QTimer(self)
+        timer.setInterval(200)
+
+        def poll():
+            if not box["done"]:
+                return
+            timer.stop()
+            self.btn_gsb_test.setEnabled(True)
+            r = box["result"]
+            if r and r.ok:
+                self.lbl_gsb_state.setText(
+                    f"连接正常，返回 {len(r.threats)} 条匹配，缓存 {r.ttl}s")
+                self.lbl_gsb_state.setStyleSheet("color:#2e9e63;")
+            else:
+                self.lbl_gsb_state.setText(f"连接失败：{r.error if r else '未知错误'}")
+                self.lbl_gsb_state.setStyleSheet("color:#c0392b;")
+
+        timer.timeout.connect(poll)
+        timer.start()
+
     # ---- 保存 ----
     def _save(self):
         if not self.tab_block.save() or not self.tab_trust.save():
@@ -228,9 +579,58 @@ class SettingsDialog(QDialog):
         settings.ENABLE_DOWNLOAD_SHIELD = self.cb_dlshield.isChecked()
         settings.BLOCK_EXECUTABLE_DOWNLOAD = self.cb_blkexe.isChecked()
 
+        # ---- 通用设置：启动页 / 搜索引擎 / 下载目录 ----
+        import os
+        mode = self.combo_start.currentData()
+        start_url = self.edit_start_url.text().strip()
+        if mode == "url":
+            if not start_url:
+                QMessageBox.warning(self, "参数错误",
+                                    "选择了自定义启动网址，但网址为空。")
+                return
+            if "://" not in start_url:
+                start_url = "https://" + start_url
+
+        engine_tpl = self.combo_engine.currentData()
+        if engine_tpl == "__custom__":
+            engine_tpl = self.edit_engine_custom.text().strip()
+            if "{q}" not in engine_tpl:
+                QMessageBox.warning(self, "参数错误",
+                                    "自定义搜索模板必须包含 {q} 占位符，"
+                                    "例如 https://example.com/search?q={q}")
+                return
+        elif not engine_tpl:
+            QMessageBox.warning(self, "参数错误", "请选择搜索引擎。")
+            return
+
+        download_dir = self.edit_download_dir.text().strip()
+        if not download_dir:
+            QMessageBox.warning(self, "参数错误", "下载保存目录不能为空。")
+            return
+        try:
+            os.makedirs(download_dir, exist_ok=True)
+        except OSError as e:
+            QMessageBox.critical(self, "目录无效", f"无法创建下载目录：\n{e}")
+            return
+
+        settings.START_PAGE_MODE = mode
+        settings.START_PAGE_URL = start_url
+        settings.SEARCH_URL = engine_tpl
+        settings.DOWNLOADS_DIR = download_dir
+        settings.ENABLE_JS = self.cb_js.isChecked()
+        settings.ENABLE_IMAGES = self.cb_images.isChecked()
+        settings.PAGE_ZOOM = float(self.combo_zoom.currentData())
+        settings.PERF_MODE = self.combo_perf.currentData()
+        settings.ENABLE_NET_HINT = self.cb_net_hint.isChecked()
+        settings.ENABLE_GSB = self.cb_gsb.isChecked()
+        settings.GSB_API_KEY = self.edit_key.text().strip()
+        settings.GSB_PROXY = self.edit_gsb_proxy.text().strip()
+        settings.GSB_INTERVAL_MINUTES = int(self.spin_gsb_interval.value())
+        settings.ENABLE_FEED = self.cb_feed.isChecked()
+        settings.FEED_INTERVAL_HOURS = int(self.spin_feed_interval.value())
+
         # 持久化
         try:
-            import os
             os.makedirs(settings.DATA_DIR, exist_ok=True)
             with open(settings.USER_CONFIG_FILE, "w", encoding="utf-8") as f:
                 json.dump({
@@ -240,6 +640,22 @@ class SettingsDialog(QDialog):
                     "enable_heuristic": settings.ENABLE_HEURISTIC,
                     "enable_download_shield": settings.ENABLE_DOWNLOAD_SHIELD,
                     "block_executable_download": settings.BLOCK_EXECUTABLE_DOWNLOAD,
+                    "start_page_mode": settings.START_PAGE_MODE,
+                    "start_page_url": settings.START_PAGE_URL,
+                    "search_url": settings.SEARCH_URL,
+                    "downloads_dir": settings.DOWNLOADS_DIR,
+                    "page_zoom": settings.PAGE_ZOOM,
+                    "enable_js": settings.ENABLE_JS,
+                    "enable_images": settings.ENABLE_IMAGES,
+                    "enabled_extensions": settings.ENABLED_EXTENSIONS,
+                    "perf_mode": settings.PERF_MODE,
+                    "enable_net_hint": settings.ENABLE_NET_HINT,
+                    "enable_gsb": settings.ENABLE_GSB,
+                    "gsb_api_key": settings.GSB_API_KEY,
+                    "gsb_proxy": settings.GSB_PROXY,
+                    "gsb_interval_minutes": settings.GSB_INTERVAL_MINUTES,
+                    "enable_feed": settings.ENABLE_FEED,
+                    "feed_interval_hours": settings.FEED_INTERVAL_HOURS,
                 }, f, ensure_ascii=False, indent=2)
         except OSError as e:
             QMessageBox.critical(self, "保存失败",

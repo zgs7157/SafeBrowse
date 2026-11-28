@@ -5,7 +5,7 @@ import sys
 import tempfile
 import zipfile
 
-sys.path.insert(0, r"D:\SafeBrowse")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from shield.detector import ThreatDetector  # noqa: E402
 from shield import quarantine                # noqa: E402
 

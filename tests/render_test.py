@@ -4,7 +4,7 @@ import os
 import sys
 import time
 
-sys.path.insert(0, r"D:\SafeBrowse")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from browser import settings  # noqa: E402
 
 os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(settings.CHROMIUM_FLAGS)
@@ -28,7 +28,7 @@ while time.time() - t0 < 10:
     time.sleep(0.2)
 
 pix = view.grab()
-out = r"D:\SafeBrowse\tests\render_test.png"
+out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "render_test.png")
 pix.save(out)
 print("SAVED", out)
 # 检查像素是否全黑

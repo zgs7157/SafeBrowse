@@ -5,7 +5,7 @@ import os
 import sys
 import tempfile
 
-sys.path.insert(0, r"D:\SafeBrowse")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 tmp = tempfile.mkdtemp(prefix="sb_settings_")
 from browser import settings  # noqa: E402

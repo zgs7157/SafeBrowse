@@ -17,7 +17,7 @@ from tkinter import ttk, filedialog, messagebox
 
 APP_NAME = "SafeBrowse"
 APP_TITLE = "SafeBrowse - 沙箱防护浏览器"
-VERSION = "1.0.0"
+VERSION = "1.4.0"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SafeBrowse"
 
 
@@ -37,6 +37,10 @@ def source_dir():
 
 
 def default_install_dir():
+    """默认装到可用的非系统盘（避免占 C 盘）；没有额外磁盘再回退到用户目录"""
+    for drive in ("D:", "E:", "F:"):
+        if os.path.isdir(drive + "\\"):
+            return os.path.join(drive + os.sep, "APP", APP_NAME)
     return os.path.join(os.environ.get("LOCALAPPDATA",
                                        os.path.expanduser("~")), "Programs", APP_NAME)
 
@@ -360,3 +364,5 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+

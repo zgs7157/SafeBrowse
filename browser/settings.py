@@ -23,6 +23,8 @@ PROFILE_DIR   = os.path.join(PROJECT_ROOT, "profile")       # 浏览器独立用
 
 BLOCKLIST_FILE = os.path.join(DATA_DIR, "blocklist.txt")    # 恶意域名黑名单（每行一个，支持 # 注释）
 TRUSTED_FILE   = os.path.join(DATA_DIR, "trusted.txt")      # 可信站点白名单（每行一个）
+GSB_HITS_FILE  = os.path.join(DATA_DIR, "gsb_hits.txt")     # Google Safe Browsing 命中并固化到本地的域名
+FEED_HITS_FILE = os.path.join(DATA_DIR, "feed_hits.txt")    # 免费情报源（钓鱼/恶意域名台账）快照
 
 # ---------- 运行时文件 ----------
 HEARTBEAT_FILE = os.path.join(LOG_DIR, "heartbeat.json")    # 浏览器心跳（看门狗据此判断存活）
@@ -101,15 +103,51 @@ CHROMIUM_FLAGS = [
 if ENABLE_GPU is False:
     CHROMIUM_FLAGS.append("--disable-gpu")
 
-# 默认搜索引擎（起始页使用）
+# ---------- 常规浏览器设置（设置对话框「通用」「浏览控制」页写入） ----------
+# 启动页：start=内置起始页；url=自定义网址（START_PAGE_URL 非空时生效）
+START_PAGE_MODE = "start"
+START_PAGE_URL = ""
+# 默认搜索引擎（起始页搜索框使用，{q} 会被替换为关键词）
 SEARCH_URL = "https://www.bing.com/search?q={q}"
+# 页面缩放（1.0 = 100%）
+PAGE_ZOOM = 1.0
+# 网页脚本 / 图片加载开关（关闭后更省流量、更安全，但部分网站可能显示异常）
+ENABLE_JS = True
+ENABLE_IMAGES = True
+# 启用的内置扩展（见 browser/extensions.py，「扩展库」里勾选）
+ENABLED_EXTENSIONS = ["adblock"]
+
+# ---------- 页面性能档位 ----------
+# quality=画质优先 balanced=平衡（默认） smooth=流畅优先（关动画/模糊/WebGL，视频站卡顿时用）
+PERF_MODE = "balanced"
+
+# ---------- 网络加载状态提示 ----------
+ENABLE_NET_HINT = True      # 状态栏显示加载耗时，慢时给建议
+NET_SLOW_SECONDS = 5.0      # 单页加载超过该秒数判定"偏慢"
+NET_STALL_SECONDS = 3.0     # 进度超过该秒数无变化判定"卡住"
+
+# ---------- Google Safe Browsing 情报同步 ----------
+# Google Safe Browsing v4 已弃用，现行为 v5（urls:search，需 API Key）
+# 开启后：定时把访问过的网址送 Google 校验，命中项固化到 data\gsb_hits.txt，
+#         之后即使离线也按本地名单拦截
+ENABLE_GSB = False
+GSB_API_KEY = ""
+GSB_PROXY = ""              # 空 = 跟随系统代理；国内访问一般需要代理
+GSB_INTERVAL_MINUTES = 30   # 同步间隔（分钟）
+GSB_TIMEOUT = 8.0           # 单次请求超时（秒）
+
+# ---------- 免费威胁情报源（不需要账号/Key） ----------
+# 定时下载公开的钓鱼/恶意域名台账，合并成 data\feed_hits.txt 直接参与拦截
+ENABLE_FEED = True
+FEED_INTERVAL_HOURS = 6     # 更新间隔（小时）
+FEED_TIMEOUT = 25.0         # 单个源下载超时（秒）
 
 # ---------- 用户配置持久化（设置对话框写入） ----------
 USER_CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 
 
 def _load_user_config():
-    """启动时读取 data\config.json，覆盖阈值与开关（设置对话框保存的结果）"""
+    r"""启动时读取 data\config.json，覆盖阈值与开关（设置对话框保存的结果）"""
     import json
     try:
         with open(USER_CONFIG_FILE, "r", encoding="utf-8") as f:
@@ -125,6 +163,22 @@ def _load_user_config():
         "enable_heuristic": "ENABLE_HEURISTIC",
         "enable_download_shield": "ENABLE_DOWNLOAD_SHIELD",
         "block_executable_download": "BLOCK_EXECUTABLE_DOWNLOAD",
+        "start_page_mode": "START_PAGE_MODE",
+        "start_page_url": "START_PAGE_URL",
+        "search_url": "SEARCH_URL",
+        "downloads_dir": "DOWNLOADS_DIR",
+        "page_zoom": "PAGE_ZOOM",
+        "enable_js": "ENABLE_JS",
+        "enable_images": "ENABLE_IMAGES",
+        "enabled_extensions": "ENABLED_EXTENSIONS",
+        "perf_mode": "PERF_MODE",
+        "enable_net_hint": "ENABLE_NET_HINT",
+        "enable_gsb": "ENABLE_GSB",
+        "gsb_api_key": "GSB_API_KEY",
+        "gsb_proxy": "GSB_PROXY",
+        "gsb_interval_minutes": "GSB_INTERVAL_MINUTES",
+        "enable_feed": "ENABLE_FEED",
+        "feed_interval_hours": "FEED_INTERVAL_HOURS",
     }
     for key, attr in mapping.items():
         if key in cfg and isinstance(cfg[key], type(globals().get(attr))):

@@ -40,12 +40,16 @@ class ThreatDetector:
         self._lock = threading.Lock()
         self._blocklist = set()   # 恶意域名（含子域匹配）
         self._trusted = set()     # 可信主域
+        self._gsb = set()         # Google Safe Browsing 命中并固化到本地的域名
+        self._feed = set()        # 免费情报源下发的恶意/钓鱼域名
         self._load_lists()
 
     # ---------- 列表加载 ----------
     def _load_lists(self):
         self._blocklist = self._read_list(settings.BLOCKLIST_FILE)
         self._trusted = self._read_list(settings.TRUSTED_FILE)
+        self._gsb = self._read_list(getattr(settings, "GSB_HITS_FILE", ""))
+        self._feed = self._read_list(getattr(settings, "FEED_HITS_FILE", ""))
 
     @staticmethod
     def _read_list(path):
@@ -53,8 +57,9 @@ class ThreatDetector:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#"):
+                    # 支持行内注释：同步器写入的是 "域名  # 威胁类型"
+                    line = line.split("#", 1)[0].strip()
+                    if not line:
                         continue
                     out.add(line.lower().rstrip("."))
         except OSError:
@@ -65,14 +70,52 @@ class ThreatDetector:
         with self._lock:
             self._load_lists()
 
+    # ---------- Google Safe Browsing 命中固化 ----------
+    @property
+    def gsb_count(self) -> int:
+        with self._lock:
+            return len(self._gsb)
+
+    @property
+    def feed_count(self) -> int:
+        with self._lock:
+            return len(self._feed)
+
+    def add_gsb_hit(self, domain: str, url: str = "", threats=None) -> bool:
+        """把一个被 Google 判定为危险的域名写入本地名单并立即生效。
+        返回 True 表示是新条目。"""
+        domain = (domain or "").lower().strip().rstrip(".")
+        if not domain:
+            return False
+        with self._lock:
+            if self._match(domain, self._gsb):
+                return False
+            self._gsb.add(domain)
+            try:
+                os.makedirs(os.path.dirname(settings.GSB_HITS_FILE), exist_ok=True)
+                with open(settings.GSB_HITS_FILE, "a", encoding="utf-8") as f:
+                    stamp = url and f"  # {url}" or ""
+                    kinds = ",".join(threats or [])
+                    f.write(f"{domain}{('  # ' + kinds) if kinds else ''}\n")
+            except OSError:
+                pass
+        return True
+
     # ---------- 域名匹配 ----------
     @staticmethod
     def _match(domain, entries):
-        domain = (domain or "").lower()
+        """逐级向上匹配父域：a.b.example.com 会依次查 a.b.example.com / b.example.com /
+        example.com / com。表项为父域时即可命中子域，O(标签数)，承载几十万条名单也不慢。"""
+        if not entries:
+            return False
+        domain = (domain or "").lower().rstrip(".")
+        if not domain:
+            return False
         if domain in entries:
             return True
-        for e in entries:
-            if domain.endswith("." + e):
+        parts = domain.split(".")
+        for i in range(1, len(parts) - 1):
+            if ".".join(parts[i:]) in entries:
                 return True
         return False
 
@@ -96,8 +139,20 @@ class ThreatDetector:
                                 category="blocklist", domain=host, url=url,
                                 score=100)
 
-        # 可信白名单 -> 跳过启发式低置信规则
-        if settings.ENABLE_HEURISTIC and self._match(registrable, self._trusted):
+        # Google Safe Browsing 命中记录（定时同步写入本地，离线也生效）
+        if self._match(host, self._gsb):
+            return ThreatResult(level=2, reason="Google Safe Browsing 标记为危险站点",
+                                category="gsb", domain=host, url=url, score=100)
+
+        # 免费情报源下发的恶意/钓鱼域名（整表下载，无需账号）
+        # 社区台账偶有误报，因此允许白名单豁免；Google 的明确判定不在此列
+        trusted = self._match(registrable, self._trusted)
+        if self._match(host, self._feed) and not trusted:
+            return ThreatResult(level=2, reason="命中威胁情报源（钓鱼/恶意域名台账）",
+                                category="feed", domain=host, url=url, score=100)
+
+        # 可信白名单 -> 跳过情报源与启发式低置信规则
+        if trusted:
             return ThreatResult(url=url, domain=host)
 
         # 启发式规则

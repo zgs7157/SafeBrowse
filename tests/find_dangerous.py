@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """验证可控危险测试站点在检测引擎中的判定"""
+import os
 import sys
-sys.path.insert(0, r"D:\SafeBrowse")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from shield.detector import ThreatDetector
 
 d = ThreatDetector()

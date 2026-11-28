@@ -3,6 +3,7 @@
 UI 模板：起始页与威胁警告页（内嵌 HTML）
 """
 import html as _html
+import re
 
 _SHIELD_SVG = (
     '<svg viewBox="0 0 100 120" width="120" height="144">'
@@ -16,8 +17,13 @@ _SHIELD_SVG = (
 )
 
 
-def start_page_html() -> str:
-    """起始页"""
+_SEARCH_NAMES = {
+    "bing.com": "必应", "baidu.com": "百度", "google.com": "Google",
+}
+
+
+def start_page_html(search_url: str = "https://www.bing.com/search?q={q}") -> str:
+    """起始页（search_url 为搜索模板，{q} 处替换关键词；不含 {q} 则不显示搜索框）"""
     links = [
         ("百度", "https://www.baidu.com"),
         ("必应", "https://www.bing.com"),
@@ -40,6 +46,27 @@ def start_page_html() -> str:
         f'<li><a href="{_html.escape(u)}">{_html.escape(t)}</a></li>' for t, u in test_links
     )
 
+    # 搜索框：模板拆成 action + 参数名（必应/Google 用 q，百度用 wd）
+    search_html = ""
+    if "{q}" in search_url:
+        before = search_url.split("{q}")[0]
+        action, param = before, "q"
+        m = re.search(r"[?&]([A-Za-z0-9_]+)=$", before)
+        if m:
+            param = m.group(1)
+            action = before[:m.start()].rstrip("?&")
+        engine = "自定义引擎"
+        for domain, name in _SEARCH_NAMES.items():
+            if domain in action:
+                engine = name
+                break
+        search_html = (
+            '<form class="search" action="' + _html.escape(action) + '" method="get">'
+            '<input type="search" name="' + _html.escape(param)
+            + '" placeholder="输入关键词，使用' + _html.escape(engine) + '搜索" autofocus>'
+            '<button type="submit">搜索</button></form>'
+        )
+
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <title>SafeBrowse 起始页</title>
@@ -51,7 +78,14 @@ def start_page_html() -> str:
   .shield {{ color:#3ddc97; }}
   h1 {{ font-size:34px; margin:18px 0 8px; letter-spacing:2px; }}
   h1 b {{ color:#3ddc97; }}
-  p.sub {{ color:#8fa0b8; margin:0 0 26px; font-size:14px; }}
+  p.sub {{ color:#8fa0b8; margin:0 0 22px; font-size:14px; }}
+  .search {{ display:flex; gap:8px; margin:0 0 26px; }}
+  .search input {{ flex:1; min-width:0; background:#141b2a; border:1px solid #2a3550;
+                  border-radius:22px; padding:11px 18px; color:#e8edf7; font-size:14px; outline:none; }}
+  .search input:focus {{ border-color:#3ddc97; }}
+  .search button {{ background:#3ddc97; color:#0b0f16; border:0; border-radius:22px;
+                   padding:11px 22px; font-size:14px; font-weight:600; cursor:pointer; }}
+  .search button:hover {{ background:#35c988; }}
   .chips {{ display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin-bottom:30px; }}
   .chip {{ color:#e8edf7; text-decoration:none; background:#1b2334; padding:9px 20px;
           border-radius:20px; font-size:14px; border:1px solid #2a3550; }}
@@ -67,6 +101,7 @@ def start_page_html() -> str:
   <div class="shield">{_SHIELD_SVG}</div>
   <h1>Safe<b>Browse</b></h1>
   <p class="sub">沙箱隔离 · 威胁拦截 · 下载检疫 · 应急熔断</p>
+  {search_html}
   <div class="chips">{link_html}</div>
   <div class="test">
     <h3>防护自测（点击验证拦截，不会真正访问目标）</h3>

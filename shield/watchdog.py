@@ -36,6 +36,27 @@ def pid_alive(pid: int) -> bool:
     return False
 
 
+def is_watchdog_process(pid) -> bool:
+    """
+    确认该 pid 确实是看门狗进程。
+    Windows 会复用 pid，只看"pid 活着"会把复用给别的进程的旧 pid 误判成
+    "已有看门狗在跑"，导致新看门狗直接退出、浏览器失去保护。
+    """
+    if not pid:
+        return False
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             f'(Get-CimInstance Win32_Process -Filter "ProcessId = {int(pid)}").CommandLine'],
+            capture_output=True, timeout=15, creationflags=0x08000000)
+        cmd = (r.stdout or b"").decode("utf-8", "ignore")
+        if not cmd.strip():
+            cmd = (r.stdout or b"").decode("mbcs", "ignore")
+        return "watchdog" in cmd.lower()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def write_pid_file():
     os.makedirs(settings.LOG_DIR, exist_ok=True)
     with open(settings.WATCHDOG_PID_FILE, "w", encoding="utf-8") as f:
@@ -183,18 +204,30 @@ def main():
     heartbeat = os.path.join(args.project, "logs", "heartbeat.json")
     shutdown = os.path.join(args.project, "logs", "shutdown.flag")
 
-    # 防重复实例：已有存活看门狗则退出
+    # 防重复实例：已有存活看门狗则退出（必须确认是看门狗，避免 pid 复用误判）
     old = read_pid_file(settings.WATCHDOG_PID_FILE)
-    if old and pid_alive(old) and old != os.getpid():
+    if old and old != os.getpid() and pid_alive(old) and is_watchdog_process(old):
         wlog("已有实例在运行，本实例退出")
         return
     write_pid_file()
     wlog(f"看门狗启动，监控 {heartbeat}，PID={os.getpid()}")
 
+    # 启动宽限期：浏览器先拉看门狗、再初始化窗口才写自己的 pid 与心跳，
+    # 这段时间磁盘上可能是上一轮遗留的心跳（旧 pid 已死）。宽限期内只等浏览器
+    # 上线，不做熔断判断，避免把正在启动的新窗口误杀。
+    grace_deadline = time.time() + 20.0
+
     while True:
         time.sleep(1.0)
         hb = _read_json(heartbeat)
         now = time.time()
+
+        if time.time() < grace_deadline:
+            if hb and pid_alive(hb.get("pid")):
+                grace_deadline = 0.0      # 浏览器已上线，转入正常监控
+                wlog("浏览器已上线，进入正常监控")
+            else:
+                continue
 
         if not hb or not pid_alive(hb.get("pid")):
             # 浏览器已不存在

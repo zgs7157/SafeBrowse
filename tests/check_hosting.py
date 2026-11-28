@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """验证 GitHub Pages / Cloudflare Pages 是否会被拦截"""
+import os
 import sys
-sys.path.insert(0, r"D:\SafeBrowse")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from shield.detector import ThreatDetector
 
 d = ThreatDetector()

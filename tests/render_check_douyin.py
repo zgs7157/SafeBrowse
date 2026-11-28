@@ -51,8 +51,8 @@ while time.time() < deadline:
     app.processEvents()
     time.sleep(0.2)
 
-view.grab().save(r"D:\SafeBrowse\tests\douyin_render.png")
-img = QImage(r"D:\SafeBrowse\tests\douyin_render.png")
+view.grab().save(os.path.join(os.path.dirname(os.path.abspath(__file__)), "douyin_render.png"))
+img = QImage(os.path.join(os.path.dirname(os.path.abspath(__file__)), "douyin_render.png"))
 print("截图尺寸:", img.width(), "x", img.height())
 
 # 平均亮度
