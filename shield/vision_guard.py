@@ -77,7 +77,9 @@ def handle_request(req: dict, exempt_words=None, skin_threshold=DEFAULT_SKIN_THR
                      url=req.get("url") or "",
                      skin=skin,
                      exempt_words=exempt_words,
-                     skin_threshold=skin_threshold)
+                     skin_threshold=skin_threshold,
+                     frames=req.get("frames") or None,
+                     text_len=req.get("text_len"))
     resp = v.as_dict()
     resp["seq"] = seq
     resp["pid"] = os.getpid()
@@ -319,7 +321,8 @@ class VisionGuard:
 
     # ---------- 对外接口 ----------
     def judge(self, text: str, title: str, url: str,
-              rgb: bytes = b"", width: int = 0, height: int = 0) -> dict | None:
+              rgb: bytes = b"", width: int = 0, height: int = 0,
+              frames=None, text_len=None) -> dict | None:
         """送一帧给守卫进程判定，返回 dict（含 blocked/reason/hits/skin）。"""
         if self._sock is None:
             if not self._try_restart():
@@ -332,6 +335,8 @@ class VisionGuard:
             "text": (text or "")[:8000],
             "title": (title or "")[:300],
             "url": (url or "")[:2000],
+            "frames": [str(x)[:500] for x in (frames or [])][:8],
+            "text_len": text_len,
         }
         if not self._send(req):
             if self._try_restart() and self._send(req):

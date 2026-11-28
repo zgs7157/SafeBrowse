@@ -44,6 +44,7 @@ class ThreatDetector:
         self._feed = set()        # 免费情报源下发的恶意/钓鱼域名
         self._adult = set()       # 色情站点域名库（整表）
         self._gamble = set()      # 赌博站点域名库（整表）
+        self._live_ban = set()    # 内容管控永久封杀（走封禁页，不给「仍然访问」）
         self._load_lists()
 
     # ---------- 列表加载 ----------
@@ -54,6 +55,22 @@ class ThreatDetector:
         self._feed = self._read_list(getattr(settings, "FEED_HITS_FILE", ""))
         self._adult = self._read_list(getattr(settings, "ADULT_HITS_FILE", ""))
         self._gamble = self._read_list(getattr(settings, "GAMBLE_HITS_FILE", ""))
+        self._live_ban = self._load_live_ban()
+
+    def _load_live_ban(self) -> set:
+        """内容管控封杀名单：独立文件 + 从黑名单里带「内容管控封杀」注释的条目补齐，
+        这样旧版本写进 blocklist 的封杀条目升级后同样不可绕过。"""
+        out = self._read_list(getattr(settings, "LIVE_BAN_FILE", ""))
+        try:
+            with open(settings.BLOCKLIST_FILE, "r", encoding="utf-8") as f:
+                for line in f:
+                    if "内容管控封杀" in line:
+                        d = line.split("#", 1)[0].strip().lower()
+                        if d:
+                            out.add(d)
+        except OSError:
+            pass
+        return out
 
     @staticmethod
     def _read_list(path):
@@ -138,11 +155,21 @@ class ThreatDetector:
             if self._match(domain, self._blocklist):
                 return False
             self._blocklist.add(domain)
+            self._live_ban.add(domain)
             try:
                 os.makedirs(os.path.dirname(settings.BLOCKLIST_FILE), exist_ok=True)
                 note = reason + (f"（{detail}）" if detail else "")
                 with open(settings.BLOCKLIST_FILE, "a", encoding="utf-8") as f:
                     f.write(f"{domain}  # {note}\n")
+            except OSError:
+                pass
+            # 内容管控专属名单：命中后走红色封禁页，不给「仍然访问」
+            try:
+                lb = getattr(settings, "LIVE_BAN_FILE", "")
+                if lb:
+                    os.makedirs(os.path.dirname(lb), exist_ok=True)
+                    with open(lb, "a", encoding="utf-8") as f:
+                        f.write(f"{domain}  # {reason}\n")
             except OSError:
                 pass
         return True
@@ -181,6 +208,11 @@ class ThreatDetector:
 
         # 白名单先算出来：黑名单也允许白名单豁免，避免误封变成死结
         trusted = self._match(registrable, self._trusted)
+
+        # 内容管控永久封杀（色情/赌博）-> 优先，且走不可绕过的封禁页
+        if settings.ENABLE_BLOCKLIST and self._match(host, self._live_ban) and not trusted:
+            return ThreatResult(level=2, reason="内容管控永久封杀（色情/赌博站点）",
+                                category="live", domain=host, url=url, score=100)
 
         # 黑名单 -> 直接危险
         if settings.ENABLE_BLOCKLIST and self._match(host, self._blocklist) and not trusted:

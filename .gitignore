@@ -16,6 +16,7 @@ data/feed_hits.txt
 data/gsb_hits.txt
 data/adult_hits.txt
 data/gamble_hits.txt
+data/live_ban.txt
 data/*.tmp
 
 # 开发调试截图

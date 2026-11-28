@@ -137,7 +137,7 @@ def banned_page_html(url: str, domain: str, reason: str, hits=None,
         extra = ""
     else:
         sub = "命中直播内容管控规则，不做「仍然访问」放行"
-        action = "域名已写入本地黑名单，标签页已关闭"
+        action = "域名已在永久封杀名单（data\\live_ban.txt），重启后依然拦截"
         tip = ("判定由独立守卫进程完成（每 2 秒抽查一次画面与页面文字）。<br>"
                "若属于误封，可在 设置 → 内容管控 调整豁免词，或把站点加入白名单。")
         extra = (f'    <div><span class="k">命中特征：</span>'

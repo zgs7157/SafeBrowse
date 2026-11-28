@@ -54,10 +54,13 @@ ok(getattr(v, "blocked", False) is True,
 # ---------- 2. ban_domain 闸门 ----------
 tmpdir = tempfile.mkdtemp(prefix="sb_ban_")
 old_file = settings.BLOCKLIST_FILE
+old_live = getattr(settings, "LIVE_BAN_FILE", "")
 tmp_list = os.path.join(tmpdir, "blocklist.txt")
+tmp_live = os.path.join(tmpdir, "live_ban.txt")
 with open(tmp_list, "w", encoding="utf-8") as f:
     f.write("# test\n")
 settings.BLOCKLIST_FILE = tmp_list
+settings.LIVE_BAN_FILE = tmp_live
 det = ThreatDetector()
 
 ok(det.ban_domain("about") is False, "拒绝伪主机 about")
@@ -74,6 +77,10 @@ ok([x.split()[0] for x in lines_in(tmp_list)] == ["vvv-demo-bad.test"],
 det.reload()
 r = det.check_url("https://a.vvv-demo-bad.test/")
 ok(r.level == 2, "拉黑后立刻生效（含子域）")
+ok(r.category == "live", "内容管控封杀走「不可绕过」类别", r.category)
+ok(any("vvv-demo-bad.test" in x for x in
+       ([] if not os.path.exists(tmp_live) else open(tmp_live, encoding="utf-8").read().split())), 
+   "同时写入 live_ban.txt 永久封杀名单")
 
 # ---------- 3. 保护名单覆盖关键平台 ----------
 need = ["baidu.com", "bilibili.com", "zhihu.com", "douyin.com", "qq.com",

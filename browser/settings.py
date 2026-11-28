@@ -22,6 +22,7 @@ DOWNLOADS_DIR = os.path.join(PROJECT_ROOT, "downloads")     # 检疫放行后的
 PROFILE_DIR   = os.path.join(PROJECT_ROOT, "profile")       # 浏览器独立用户数据（与系统浏览器隔离）
 
 BLOCKLIST_FILE = os.path.join(DATA_DIR, "blocklist.txt")    # 恶意域名黑名单（每行一个，支持 # 注释）
+LIVE_BAN_FILE  = os.path.join(DATA_DIR, "live_ban.txt")     # 内容管控永久封杀名单（色情/赌博，不给「仍然访问」）
 TRUSTED_FILE   = os.path.join(DATA_DIR, "trusted.txt")      # 可信站点白名单（每行一个）
 GSB_HITS_FILE  = os.path.join(DATA_DIR, "gsb_hits.txt")     # Google Safe Browsing 命中并固化到本地的域名
 FEED_HITS_FILE = os.path.join(DATA_DIR, "feed_hits.txt")    # 免费情报源（钓鱼/恶意域名台账）快照

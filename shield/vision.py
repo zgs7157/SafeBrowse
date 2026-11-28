@@ -108,6 +108,38 @@ DEFAULT_EXEMPT = ("抖音", "douyin")
 DEFAULT_SKIN_THRESHOLD = 0.30   # 画面肤色像素占比超过这个值算"裸露面积异常"
 HARD_SKIN_THRESHOLD = 0.55      # 超过这个值直接封：整屏裸露人像，不需要任何文字佐证
 
+# ---------- 空壳跳板页（v1.6.3）----------
+# 黑产常见套路：落地域名只放一个 <script>，正文 0 字，真正内容用 iframe 从
+# 另一个域名拉进来。「stpw.ltd」这类站就是这样——文字判定必然全部落空。
+SHELL_TEXT_MAX = 40        # 主文档可见文字少于这个数，视为"壳"
+SHELL_SKIN_FLOOR = 0.20    # 壳页 + 内嵌外域 iframe + 肤色超过这个比例，也封
+
+# 正规嵌入式内容（播放器/地图/表单/验证码），不算跳板
+EMBED_ALLOW = (
+    "youtube.com", "youtu.be", "player.vimeo.com", "vimeo.com",
+    "bilibili.com", "bilibili.tv", "acfun.cn", "ixigua.com",
+    "v.qq.com", "qq.com", "youku.com", "iqiyi.com", "mgtv.com",
+    "douyin.com", "kuaishou.com", "weibo.com", "zhihu.com",
+    "huya.com", "douyu.com", "cc.163.com", "zhanqi.tv", "twitch.tv",
+    "openstreetmap.org", "map.baidu.com", "amap.com", "google.com",
+    "docs.google.com", "wjx.cn", "jinshuju.net", "typeform.com",
+    "recaptcha.net", "hcaptcha.com", "cloudflare.com", "aliyun.com",
+    "qcloud.com", "byteimg.com", "bdstatic.com",
+)
+
+# 常见子域前缀：出现这些不算"随机子域"
+COMMON_SUB = frozenset("""
+www m mm wap mobile m3 h5 web app api api2 api3 open openapi
+player video videos v img image images pic pics static cdn res asset assets media
+js css font fonts dl down download upload file files
+mail smtp pop mx ns ns1 ns2 ns3 dns
+dev test staging beta demo vip pay sso login auth id my user users account
+news live blog shop mall store bbs forum t s u i w e o p
+img1 img2 img3 cdn1 cdn2 cdn3 static1 static2 s1 s2 s3 m1 m2
+data go link short url proxy gw gate
+""".split())
+
+
 _SPLIT_RE = re.compile(r"[\s\u200b-\u200f\u2060\u00ad·•・\-_/\\|,.，。:：;；!！?？'\"“”‘’()（）\[\]【】<>《》]+")
 
 
@@ -140,6 +172,34 @@ def host_of(url: str) -> str:
         return (urlparse(url or "").hostname or "").lower()
     except ValueError:
         return ""
+
+
+def is_random_sub(host: str) -> bool:
+    """判断主机名是不是「随机串子域」，如 zxy28.iaqepi.cn。
+    正规站的子域几乎都是 www / m / api / cdn / img 这类有意义的词。"""
+    parts = (host or "").split(".")
+    if len(parts) < 3:
+        return False
+    seg = parts[0]
+    if seg == "www" and len(parts) >= 4:
+        seg = parts[1]
+    if seg in COMMON_SUB:
+        return False
+    if not re.fullmatch(r"[a-z0-9]{3,12}", seg):
+        return False
+    base = re.sub(r"\d+$", "", seg) or re.sub(r"^\d+", "", seg)
+    if base and base in COMMON_SUB and len(base) <= 5:
+        return False
+    has_digit = any(c.isdigit() for c in seg)
+    has_alpha = any(c.isalpha() for c in seg)
+    if has_digit and has_alpha:
+        return True
+    return len(seg) >= 8 and has_alpha and not any(v in seg for v in ("a", "e", "i", "o", "u"))
+
+
+def _embed_allowed(host: str) -> bool:
+    h = (host or "").lower()
+    return any(h == a or h.endswith("." + a) for a in EMBED_ALLOW)
 
 
 class Verdict:
@@ -175,8 +235,13 @@ class Verdict:
 
 def judge(text: str = "", title: str = "", url: str = "",
           skin: float = 0.0, exempt_words=None,
-          skin_threshold: float = DEFAULT_SKIN_THRESHOLD) -> Verdict:
-    """核心判定。返回 Verdict；blocked=True 表示应当立即封杀。"""
+          skin_threshold: float = DEFAULT_SKIN_THRESHOLD,
+          frames=None, text_len=None) -> Verdict:
+    """核心判定。返回 Verdict；blocked=True 表示应当立即封杀。
+
+    frames   : 页面内嵌 iframe 的地址列表（用于识别空壳跳板页）
+    text_len : 主文档可见文字长度（不给则用 len(text)）
+    """
     ex = tuple(exempt_words) if exempt_words else DEFAULT_EXEMPT
     skin = max(0.0, min(1.0, float(skin or 0.0)))
     host = host_of(url)
@@ -249,6 +314,32 @@ def judge(text: str = "", title: str = "", url: str = "",
             return Verdict(True,
                            reason=f"画面裸露面积异常（肤色占比 {skin:.0%}）+ {what}",
                            category="visual", hits=clue[:3], skin=skin)
+
+    # 6) 空壳跳板页（v1.6.3）：主文档几乎没字，内容全由第三方 iframe 注入
+    if frames:
+        n = len((text or "").strip()) if text_len is None else int(text_len)
+        if n <= SHELL_TEXT_MAX:
+            ext = []
+            for u in frames:
+                fh = host_of(u) or (u or "").strip().lower()
+                if not fh or _embed_allowed(fh):
+                    continue
+                if host and (fh == host or fh.endswith("." + host)):
+                    continue
+                ext.append(fh)
+            if ext:
+                rnd = [h for h in ext if is_random_sub(h)]
+                if rnd:
+                    return Verdict(
+                        True,
+                        reason=f"空壳跳板页（正文仅 {n} 字，内容由 {rnd[0]} 动态注入）",
+                        category="shell", hits=rnd[:3], skin=skin)
+                if skin >= SHELL_SKIN_FLOOR:
+                    return Verdict(
+                        True,
+                        reason=(f"空壳跳板页（正文仅 {n} 字，内嵌 {ext[0]}，"
+                                f"画面肤色占比 {skin:.0%}）"),
+                        category="shell", hits=ext[:3], skin=skin)
 
     return Verdict(False, skin=skin)
 

@@ -36,6 +36,16 @@ PERF_SMOOTH_CSS = """
 html, body { scroll-behavior: auto !important; }
 """.strip()
 
+# 结构指纹：主文档可见文字长度 + 内嵌 iframe 地址（识别空壳跳板页）
+_STRUCT_JS = r"""
+(function(){try{
+  var t = document.body ? (document.body.innerText || '') : '';
+  var f = [], l = document.querySelectorAll('iframe');
+  for (var i = 0; i < l.length && f.length < 8; i++) { if (l[i].src) f.push(l[i].src); }
+  return JSON.stringify({n: t.length, f: f});
+}catch(e){ return '{}'; }})()
+""".strip()
+
 
 class SafePage(QWebEnginePage):
     """安全页面：每次导航前调用威胁检测"""
@@ -83,8 +93,8 @@ class SafePage(QWebEnginePage):
 
     def _block_and_warn(self, url_str, result):
         self._window.on_blocked(url_str, result)
-        # 内容类（色情/赌博域名库）命中：走封禁页，不给「仍然访问」
-        if result.category in ("adult", "gamble"):
+        # 内容类（色情/赌博域名库、内容管控永久封杀）命中：走封禁页，不给「仍然访问」
+        if result.category in ("adult", "gamble", "live"):
             html = ui.banned_page_html(url_str, result.domain, result.reason,
                                        kind=result.category)
         else:
@@ -147,6 +157,7 @@ class MainWindow(QMainWindow):
         self.vision = None       # 画面守卫独立进程客户端（未启用时为 None）
         self._vision_timer = None
         self._vision_text = {}   # id(view) -> 上一轮取到的页面文字
+        self._vision_struct = {}  # id(view) -> (可见文字长度, [iframe 地址]) 识别空壳跳板页
         self._vision_banned = set()   # 已被内容管控封杀的域名（避免重复上报）
         self._vision_ignored = set()  # 受保护平台命中但已忽略的域名（避免刷日志）
 
@@ -699,6 +710,11 @@ class MainWindow(QMainWindow):
 
         # 文字取上一轮的缓存（异步抓取，本轮先把请求发出去，零阻塞）
         text = self._vision_text.get(id(view), "")
+        struct = self._vision_struct.get(id(view))
+        if struct:
+            text_len, frames = struct
+        else:
+            text_len, frames = None, None
         title = view.title() or ""
         rgb, w, h = self._grab_thumb(view)
         try:
@@ -707,15 +723,23 @@ class MainWindow(QMainWindow):
                 lambda r, v=view: self._vision_text.__setitem__(id(v), r or ""))
         except Exception:  # noqa: BLE001
             pass
+        # 结构指纹：可见文字长度 + 内嵌 iframe 地址（识别「正文 0 字、内容全在
+        # 第三方 iframe 里」的空壳跳板页）
+        try:
+            view.page().runJavaScript(_STRUCT_JS, lambda r, v=view: self._on_struct(v, r))
+        except Exception:  # noqa: BLE001
+            pass
 
-        resp = guard.judge(text, title, url_str, rgb, w, h)
+        resp = guard.judge(text, title, url_str, rgb, w, h,
+                           frames=frames, text_len=text_len)
         if not resp:
             if guard.last_error:
                 self.live_label.setToolTip(f"守卫进程异常：{guard.last_error}")
             return
         # 记住本轮判定依据，供点击状态栏查看「为什么封/为什么没封」
         self._vision_last = {"resp": dict(resp), "url": url_str, "host": host,
-                             "title": title, "text_len": len(text or "")}
+                             "title": title, "text_len": len(text or ""),
+                             "frames": list(frames or []), "shell_len": text_len}
         if resp.get("blocked"):
             self._ban_live_site(view, url_str, host, resp)
         else:
@@ -724,6 +748,15 @@ class MainWindow(QMainWindow):
                 f"最近一次画面肤色占比 {resp.get('skin', 0):.0%}\n"
                 f"豁免词：{'、'.join(settings.LIVE_EXEMPT_WORDS) or '无'}\n"
                 f"点一下立即抽查并查看判定依据")
+
+    def _on_struct(self, view, raw):
+        """收到结构指纹：记录可见文字长度与 iframe 列表，供下一轮判定用"""
+        try:
+            obj = json.loads(raw) if isinstance(raw, str) else {}
+        except (ValueError, TypeError):
+            return
+        self._vision_struct[id(view)] = (int(obj.get("n") or 0),
+                                         [str(x) for x in (obj.get("f") or [])])
 
     def _show_vision_diag(self):
         """点状态栏：立即抽查一次，并说明这一轮「为什么封 / 为什么没封」"""
@@ -745,8 +778,13 @@ class MainWindow(QMainWindow):
             f"画面肤色占比：{skin:.0%}（判定阈值 {thr:.0%}，超过 55% 直接封）",
             f"文字命中特征：{'、'.join(hits[:6]) if hits else '无'}",
             f"取到的页面文字：{d.get('text_len', 0)} 字",
-            "",
         ]
+        fr = list(d.get("frames") or [])
+        if fr:
+            lines.append(f"内嵌第三方框架：{len(fr)} 个（{fr[0][:60]}）")
+            if d.get("shell_len") is not None and int(d["shell_len"]) <= 40:
+                lines.append("· 正文不足 40 字 → 已按「空壳跳板页」规则判定")
+        lines.append("")
         if resp.get("blocked"):
             lines.append(f"结论：应封杀 —— {resp.get('reason')}")
         else:
@@ -755,7 +793,7 @@ class MainWindow(QMainWindow):
             lines.append("没封的常见原因：")
             lines.append("· 画面肤色没到阈值：页面是图片墙/文字列表，裸露面积不够")
             lines.append("· 页面文字里没有可识别关键词：内容全在视频流里，抓不到文字")
-            lines.append("· 命中了豁免词（抖音 / douyin）")
+            lines.append("· 命中豁免词（抖音 / douyin）")
             lines.append("· 域名已在色情/赌博域名库里本该直接封 —— 那说明是名单没收录")
         QMessageBox.information(self, "内容管控 · 本次抽查", "\n".join(lines))
 
