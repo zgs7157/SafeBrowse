@@ -91,7 +91,10 @@ v = J(text="美女主播 直播间 在线", skin=0.55)
 check("裸露占比高+直播 -> 封（visual）", v.blocked and v.category in ("visual", "sex"), v)
 
 v = J(text="", title="", skin=0.70)
-check("只有裸露占比、无文字 -> 不单独封", not v.blocked, v)
+check("裸露占比 70% 无文字 -> 直接封（v1.6.2 硬阈值）", v.blocked, v)
+
+v = J(text="", title="", skin=0.40)
+check("裸露占比 40% 未到硬阈值、无文字 -> 不单独封", not v.blocked, v)
 
 v = J(text="健身教学 直播 教练 动作示范", skin=0.45)
 check("健身直播高肤色 -> 不封（无性内容词）", not v.blocked, v)

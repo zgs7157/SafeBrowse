@@ -158,7 +158,7 @@ CONTENT_DB_TIMEOUT = 200.0       # 整表下载超时（秒），国内直连约
 # 页面属于抖音（域名/标题/正文出现豁免词）时整体放行。
 ENABLE_LIVE_GUARD = True
 LIVE_GUARD_INTERVAL = 2.0        # 送检间隔（秒）
-LIVE_SKIN_THRESHOLD = 0.35       # 画面肤色像素占比阈值（超过算"裸露面积异常"）
+LIVE_SKIN_THRESHOLD = 0.30       # 画面肤色像素占比阈值（超过算"裸露面积异常"）
 LIVE_EXEMPT_WORDS = ["抖音", "douyin"]   # 豁免词（逗号分隔写在设置里）
 VISION_PID_FILE = os.path.join(LOG_DIR, "vision_guard.pid")
 

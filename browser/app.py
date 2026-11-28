@@ -273,7 +273,7 @@ class MainWindow(QMainWindow):
         self.live_label.setStyleSheet("color:#8a949e;padding:2px 8px;")
         self.live_label.setToolTip("内容管控：色情/赌博直播自动封杀")
         self.live_label.setCursor(Qt.PointingHandCursor)
-        self.live_label.mousePressEvent = lambda _e: self._vision_tick()
+        self.live_label.mousePressEvent = lambda _e: self._show_vision_diag()
         sb.addPermanentWidget(self.live_label)
 
         # 情报源状态（点击手动更新）
@@ -713,13 +713,51 @@ class MainWindow(QMainWindow):
             if guard.last_error:
                 self.live_label.setToolTip(f"守卫进程异常：{guard.last_error}")
             return
+        # 记住本轮判定依据，供点击状态栏查看「为什么封/为什么没封」
+        self._vision_last = {"resp": dict(resp), "url": url_str, "host": host,
+                             "title": title, "text_len": len(text or "")}
         if resp.get("blocked"):
             self._ban_live_site(view, url_str, host, resp)
         else:
             self.live_label.setToolTip(
                 f"已抽查 {guard.frames} 帧 · 封杀 {guard.blocked} 次\n"
                 f"最近一次画面肤色占比 {resp.get('skin', 0):.0%}\n"
-                f"豁免词：{'、'.join(settings.LIVE_EXEMPT_WORDS) or '无'}\n点一下立即抽查")
+                f"豁免词：{'、'.join(settings.LIVE_EXEMPT_WORDS) or '无'}\n"
+                f"点一下立即抽查并查看判定依据")
+
+    def _show_vision_diag(self):
+        """点状态栏：立即抽查一次，并说明这一轮「为什么封 / 为什么没封」"""
+        self._vision_tick()
+        d = getattr(self, "_vision_last", None)
+        if not d:
+            QMessageBox.information(
+                self, "内容管控",
+                "还没拿到本轮的抽查结果。\n\n"
+                "常见原因：当前标签不是普通网页、或守卫进程正在重启。等两秒再点一次。")
+            return
+        resp = d.get("resp") or {}
+        skin = float(resp.get("skin") or 0)
+        hits = list(resp.get("hits") or [])
+        thr = float(settings.LIVE_SKIN_THRESHOLD)
+        lines = [
+            f"页面：{d.get('title') or '（无标题）'}",
+            f"域名：{d.get('host') or '—'}",
+            f"画面肤色占比：{skin:.0%}（判定阈值 {thr:.0%}，超过 55% 直接封）",
+            f"文字命中特征：{'、'.join(hits[:6]) if hits else '无'}",
+            f"取到的页面文字：{d.get('text_len', 0)} 字",
+            "",
+        ]
+        if resp.get("blocked"):
+            lines.append(f"结论：应封杀 —— {resp.get('reason')}")
+        else:
+            lines.append("结论：放行")
+            lines.append("")
+            lines.append("没封的常见原因：")
+            lines.append("· 画面肤色没到阈值：页面是图片墙/文字列表，裸露面积不够")
+            lines.append("· 页面文字里没有可识别关键词：内容全在视频流里，抓不到文字")
+            lines.append("· 命中了豁免词（抖音 / douyin）")
+            lines.append("· 域名已在色情/赌博域名库里本该直接封 —— 那说明是名单没收录")
+        QMessageBox.information(self, "内容管控 · 本次抽查", "\n".join(lines))
 
     def _ban_live_site(self, view, url_str, host, resp):
         """内容管控命中：永久拉黑域名 + 关掉同域标签 + 换成封禁页（无"仍然访问"）"""

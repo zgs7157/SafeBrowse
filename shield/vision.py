@@ -51,10 +51,15 @@ GAMBLE_TERMS = (
     "首存", "首充", "充值送", "送彩金", "彩金", "返水", "反水", "洗码",
     "提现秒到", "一元夺宝", "棋牌室", "德州扑克", "麻将馆",
     "mg电子", "pg电子", "jdb电子", "沙巴体育", "im体育", "亚博", "乐鱼", "开云",
+    "pgsoft", "pgsoftgaming", "pg电子游艺", "pg娱乐", "pg游戏",
     "bet365", "1xbet", "sbobet", "dafabet", "12bet", "188bet", "betway",
     "bwin", "pinnacle", "toto", "togel", "judi",
     "casino", "baccarat", "roulette",
 )
+
+# 极短关键词：必须整词匹配，否则 jpg / mp4 / ag 之类会大面积误命中
+# pg = PG Soft（PG 电子），博彩站最常挂的游戏供应商之一
+SHORT_TERMS = ("pg",)
 
 # 直播形态特征（只是辅助信号，单独命中不封）
 LIVE_TERMS = (
@@ -73,8 +78,11 @@ BAN_BRANDS = (
     "汤头条", "果冻传媒", "天美传媒", "星空传媒", "精东影业", "猫爪影像",
     "糖心vlog", "蜜桃影像", "皇家华人", "红杏直播", "黄瓜直播", "茄子直播",
     "绿豆直播", "向日葵直播", "桃花岛直播",
+    "成人抖音", "抖音成人版", "成人版抖音", "成人快手", "快手成人版",
+    "成人b站", "成人bilibili", "成人小红书", "成人直播app", "成人直播平台",
     "91短视频", "成人短视频", "onlyfans", "chaturbate", "stripchat",
     "新葡京", "澳门威尼斯人", "太阳城", "皇冠体育", "金沙娱乐", "银河娱乐",
+    "pg电子", "pgsoft",
 )
 
 # 良性画面场景：肤色高但内容正常（健身、泳装、美妆等），用于排除视觉误判
@@ -97,7 +105,8 @@ STRONG_LIVE_TERMS = (
 DEFAULT_EXEMPT = ("抖音", "douyin")
 
 # 判定权重
-DEFAULT_SKIN_THRESHOLD = 0.35   # 画面肤色像素占比超过这个值算"裸露面积异常"
+DEFAULT_SKIN_THRESHOLD = 0.30   # 画面肤色像素占比超过这个值算"裸露面积异常"
+HARD_SKIN_THRESHOLD = 0.55      # 超过这个值直接封：整屏裸露人像，不需要任何文字佐证
 
 _SPLIT_RE = re.compile(r"[\s\u200b-\u200f\u2060\u00ad·•・\-_/\\|,.，。:：;；!！?？'\"“”‘’()（）\[\]【】<>《》]+")
 
@@ -113,6 +122,17 @@ def normalize(text: str) -> str:
 
 def _hits(terms, blob: str):
     return [t for t in terms if normalize(t) and normalize(t) in blob]
+
+
+def _hits_short(terms, raw: str):
+    """短词整词匹配：pg 只认独立出现的 PG（前后不能粘字母数字），
+    避免 xxx.jpg / mp4 / page 之类被误伤。"""
+    out = []
+    low = unicodedata.normalize("NFKC", str(raw or "")).lower()
+    for t in terms:
+        if re.search(r"(?<![a-z0-9])" + re.escape(t) + r"(?![a-z0-9])", low):
+            out.append(t)
+    return out
 
 
 def host_of(url: str) -> str:
@@ -161,7 +181,7 @@ def judge(text: str = "", title: str = "", url: str = "",
     skin = max(0.0, min(1.0, float(skin or 0.0)))
     host = host_of(url)
 
-    # 1) 豁免：抖音的域名 / 标题 / 正文里出现豁免词 -> 整体放行
+    # 1a) 豁免：域名就是抖音这类豁免站 -> 整体放行
     for w in ex:
         nw = normalize(w)
         if not nw:
@@ -169,22 +189,29 @@ def judge(text: str = "", title: str = "", url: str = "",
         if nw in normalize(host):
             return Verdict(exempt=True, reason=f"豁免站点（{w}）", category="exempt",
                            skin=skin)
-    blob = normalize(" ".join((title or "", text or "")))
+
+    raw = " ".join((title or "", text or ""))
+    blob = normalize(raw)
+
+    sex = _hits(SEX_TERMS, blob)
+    gamb = _hits(GAMBLE_TERMS, blob) + _hits_short(SHORT_TERMS, raw)
+    live = _hits(LIVE_TERMS, blob)
+    brand = _hits(BAN_BRANDS, blob)
+    scene = _hits(SAFE_SCENE_TERMS, blob)
+    strong_live = _hits(STRONG_LIVE_TERMS, blob)
+
+    # 2) 明牌站点特征 -> 直接封（必须早于正文豁免：
+    #    「成人抖音」这类站名里含「抖音」，不能被豁免词兜走）
+    if brand:
+        return Verdict(True, reason=f"命中色情/赌博直播站点特征：{'、'.join(brand[:3])}",
+                       category="brand", hits=brand, skin=skin)
+
+    # 1b) 豁免：正文/标题里出现豁免词（普通抖音页面）-> 整体放行
     for w in ex:
         nw = normalize(w)
         if nw and nw in blob:
             return Verdict(exempt=True, reason=f"豁免关键词（{w}）", category="exempt",
                            skin=skin)
-
-    sex = _hits(SEX_TERMS, blob)
-    gamb = _hits(GAMBLE_TERMS, blob)
-    live = _hits(LIVE_TERMS, blob)
-    brand = _hits(BAN_BRANDS, blob)
-
-    # 2) 明牌站点特征 -> 直接封
-    if brand:
-        return Verdict(True, reason=f"命中色情/赌博直播站点特征：{'、'.join(brand[:3])}",
-                       category="brand", hits=brand, skin=skin)
 
     # 3) 色情内容
     if sex and live:
@@ -202,14 +229,26 @@ def judge(text: str = "", title: str = "", url: str = "",
                        reason=f"赌博内容 + 下注/直播特征（{'、'.join(gamb[:2])}{tail}）",
                        category="gamble", hits=gamb + live, skin=skin)
 
-    # 5) 画面裸露面积异常（需强直播信号或色情词，且不是健身/泳装这类良性场景）
-    scene = _hits(SAFE_SCENE_TERMS, blob)
-    strong_live = _hits(STRONG_LIVE_TERMS, blob)
-    if skin >= skin_threshold and not scene and (sex or strong_live):
-        what = "、".join((sex or strong_live)[:2])
+    # 4.1) 黄赌混合：色情词 + 赌博词（PG 电子这类平台最典型）-> 直接封
+    if sex and gamb:
         return Verdict(True,
-                       reason=f"画面裸露面积异常（肤色占比 {skin:.0%}）+ {what}",
-                       category="visual", hits=(sex or strong_live)[:3], skin=skin)
+                       reason=f"黄赌混合站（{'、'.join(sex[:2])} + {'、'.join(gamb[:2])}）",
+                       category="sex", hits=sex + gamb, skin=skin)
+
+    # 5) 画面重度裸露：整屏人像，不需要任何文字佐证
+    if skin >= HARD_SKIN_THRESHOLD and not scene:
+        return Verdict(True,
+                       reason=f"画面大面积裸露（肤色占比 {skin:.0%}，页面无健身/泳装等良性特征）",
+                       category="visual", hits=[], skin=skin)
+
+    # 5.1) 画面裸露面积异常 + 任意色情/赌博/强直播迹象 -> 封
+    if skin >= skin_threshold and not scene:
+        clue = sex or gamb or strong_live
+        if clue:
+            what = "、".join(clue[:2])
+            return Verdict(True,
+                           reason=f"画面裸露面积异常（肤色占比 {skin:.0%}）+ {what}",
+                           category="visual", hits=clue[:3], skin=skin)
 
     return Verdict(False, skin=skin)
 
