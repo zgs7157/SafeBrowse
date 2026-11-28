@@ -503,6 +503,31 @@ class SettingsDialog(QDialog):
         w = QWidget()
         lay = QVBoxLayout(w)
 
+        # —— 第一道防线：内容域名库（开门就拦，不等画面） ——
+        self.cb_content_db = QCheckBox(
+            "启用内容域名库（色情 / 赌博站点整表，域名命中即封杀）")
+        self.cb_content_db.setChecked(settings.ENABLE_CONTENT_DB)
+        lay.addWidget(self.cb_content_db)
+
+        cgrid = QGridLayout()
+        cgrid.addWidget(QLabel("色情库更新间隔（小时）"), 0, 0)
+        self.spin_content_interval = QSpinBox()
+        self.spin_content_interval.setRange(6, 168)
+        self.spin_content_interval.setValue(
+            max(6, min(168, int(settings.CONTENT_DB_INTERVAL_HOURS))))
+        cgrid.addWidget(self.spin_content_interval, 0, 1)
+        lay.addLayout(cgrid)
+
+        self.lbl_content_hits = QLabel("本地内容域名库：统计中…")
+        self.lbl_content_hits.setStyleSheet("color:#2e9e63;padding:2px 0;")
+        lay.addWidget(self.lbl_content_hits)
+        self._refresh_content_hits()
+
+        line = QLabel("")
+        line.setFixedHeight(1)
+        line.setStyleSheet("background:#e3e7eb;margin:8px 0;")
+        lay.addWidget(line)
+
         self.cb_live = QCheckBox("启用直播内容管控（独立进程实时抽查画面）")
         self.cb_live.setChecked(settings.ENABLE_LIVE_GUARD)
         lay.addWidget(self.cb_live)
@@ -530,6 +555,13 @@ class SettingsDialog(QDialog):
         lay.addLayout(grid)
 
         tip = QLabel(
+            "两层防线，先域名后画面：\n\n"
+            "① 内容域名库（本页上半部分，先拦下来再说）\n"
+            "  · 色情库约 49 万条，来自公开的 oisd nsfw 整表，定时自动更新；\n"
+            "  · 赌博库约 4.5 千条，随安装包内置；\n"
+            "  · 域名（含子域）命中即拦截，不给「仍然访问」，加白名单可豁免；\n"
+            "  · 状态栏「内容库 xx 万」点一下可立即更新。\n\n"
+            "② 直播画面管控（下半部分，管漏网的直播站）\n"
             "判定方式：浏览器另起一个守卫进程，每隔几秒拿走当前页的缩略画面（96×54）\n"
             "与可见文字，做两件事——统计肤色像素占比、扫描色情/赌博/直播特征词。\n\n"
             "封杀条件（任一命中即封，不给「仍然访问」）：\n"
@@ -546,6 +578,18 @@ class SettingsDialog(QDialog):
         lay.addWidget(tip)
         lay.addStretch(1)
         return w
+
+    def _refresh_content_hits(self):
+        def count(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    return len([x for x in f if x.strip() and not x.strip().startswith("#")])
+            except OSError:
+                return 0
+        a = count(settings.ADULT_HITS_FILE)
+        g = count(settings.GAMBLE_HITS_FILE)
+        self.lbl_content_hits.setText(
+            f"本地内容域名库：色情 {a:,} 条 · 赌博 {g:,} 条")
 
     def _refresh_feed_hits(self):
         try:
@@ -679,7 +723,9 @@ class SettingsDialog(QDialog):
         settings.ENABLE_FEED = self.cb_feed.isChecked()
         settings.FEED_INTERVAL_HOURS = int(self.spin_feed_interval.value())
 
-        # ---- 内容管控：直播画面监控 ----
+        # ---- 内容管控：域名库 + 直播画面监控 ----
+        settings.ENABLE_CONTENT_DB = self.cb_content_db.isChecked()
+        settings.CONTENT_DB_INTERVAL_HOURS = int(self.spin_content_interval.value())
         exempt_raw = self.edit_exempt.text().replace("，", ",")
         exempt_words = [x.strip() for x in exempt_raw.split(",") if x.strip()]
         settings.ENABLE_LIVE_GUARD = self.cb_live.isChecked()
@@ -718,6 +764,8 @@ class SettingsDialog(QDialog):
                     "live_guard_interval": settings.LIVE_GUARD_INTERVAL,
                     "live_skin_threshold": settings.LIVE_SKIN_THRESHOLD,
                     "live_exempt_words": settings.LIVE_EXEMPT_WORDS,
+                    "enable_content_db": settings.ENABLE_CONTENT_DB,
+                    "content_db_interval_hours": settings.CONTENT_DB_INTERVAL_HOURS,
                 }, f, ensure_ascii=False, indent=2)
         except OSError as e:
             QMessageBox.critical(self, "保存失败",

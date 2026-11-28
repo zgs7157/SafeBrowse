@@ -171,8 +171,14 @@ def evaluate(url: str, host: str, registrable: str):
     # ---- 规则 5: 品牌仿冒 ----
     kw, official = _find_brand(registrable)
     if kw:
+        main_label, _, main_tld = (registrable or "").partition(".")
+        main_label = main_label.lower()
+        tidy_tld = main_tld.lower() in ("com", "cn", "net", "org", "com.cn",
+                                        "net.cn", "org.cn", "com.hk", "co.jp")
         if official and registrable in official:
             pass  # 官方域名，放行
+        elif main_label == kw and tidy_tld:
+            pass  # 主域本身就叫这个名字（如 dianping.com），视作品牌自有，不判仿冒
         else:
             # 命中品牌词但不在官方列表：登录/凭据类加重
             extra = 3 if kw in ("bank", "pay", "alipay", "wechat", "paypal",

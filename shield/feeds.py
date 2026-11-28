@@ -22,6 +22,11 @@ DEFAULT_SOURCES = [
     ("URLhaus 镜像", "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-online.txt"),
 ]
 
+# 内容域名库源：色情域名整表（oisd nsfw，通配语法，约 49 万条）
+ADULT_SOURCES = [
+    ("oisd nsfw", "https://nsfw.oisd.nl/domainswild"),
+]
+
 MAX_DOMAINS = 600000        # 总量上限，防止内存被撑爆
 MAX_BYTES = 60 * 1024 * 1024
 
@@ -63,16 +68,50 @@ def parse_text(text: str):
     return out
 
 
+def parse_adult_line(line: str):
+    """内容域名库的单行解析：认 *.example.com（通配）、example.com、||example.com^"""
+    s = line.strip()
+    if not s or s[0] in "#!//":
+        return None
+    if s.startswith("*."):
+        s = s[2:]
+    elif s.startswith("||"):
+        s = s[2:].rstrip("^").split("/")[0]
+    elif s.startswith(("0.0.0.0 ", "127.0.0.1 ")):
+        parts = s.split()
+        s = parts[1] if len(parts) > 1 else ""
+    s = s.strip("^|*").lower().rstrip(".")
+    if not s or not _DOMAIN_RE.match(s):
+        return None
+    return s
+
+
+def parse_adult_text(text: str, limit: int = MAX_DOMAINS):
+    """解析色情域名整表（去通配前缀、去重、限量）"""
+    out = set()
+    for line in text.splitlines():
+        d = parse_adult_line(line)
+        if d:
+            out.add(d)
+            if len(out) >= limit:
+                break
+    return out
+
+
 class FeedSync:
     """定时下载公开情报源，合并成一份本地名单"""
 
     def __init__(self, sources=None, interval_hours=6, timeout=25.0,
-                 on_status=None, hits_file=""):
+                 on_status=None, hits_file="", parser=None, label="情报源",
+                 max_domains=MAX_DOMAINS):
         self.sources = list(sources or DEFAULT_SOURCES)
         self.interval = max(1, int(interval_hours or 6)) * 3600
         self.timeout = float(timeout or 25)
         self.on_status = on_status
         self.hits_file = hits_file
+        self.parser = parser or parse_text
+        self.label = label or "情报源"
+        self.max_domains = int(max_domains or MAX_DOMAINS)
 
         self._stop = threading.Event()
         self._thread = None
@@ -136,7 +175,7 @@ class FeedSync:
                 if self._stop.is_set():
                     break
                 try:
-                    domains = parse_text(self._fetch(url))
+                    domains = self.parser(self._fetch(url))
                     merged[name] = domains
                 except urllib.error.HTTPError as e:
                     errors.append(f"{name}: HTTP {e.code}")
@@ -148,8 +187,8 @@ class FeedSync:
             all_domains = set()
             for s in merged.values():
                 all_domains |= s
-            if len(all_domains) > MAX_DOMAINS:
-                all_domains = set(list(all_domains)[:MAX_DOMAINS])
+            if len(all_domains) > self.max_domains:
+                all_domains = set(list(all_domains)[:self.max_domains])
             self._write(all_domains, merged)
             self.status["sources"] = [f"{k}({len(v)})" for k, v in merged.items()]
             self._set("ok", domains=len(all_domains),
@@ -164,8 +203,8 @@ class FeedSync:
             import os
             os.makedirs(os.path.dirname(self.hits_file), exist_ok=True)
             stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-            lines = [f"# SafeBrowse 情报源快照 {stamp}",
-                     "# 每行一个恶意/钓鱼域名，可手工增删；程序会定期覆盖本文件",
+            lines = [f"# SafeBrowse {self.label}快照 {stamp}",
+                     "# 每行一个域名，可手工增删；程序会定期覆盖本文件",
                      "# 来源：" + "，".join(f"{k}={len(v)}" for k, v in by_source.items())]
             lines.extend(sorted(domains))
             tmp = self.hits_file + ".tmp"
@@ -191,16 +230,16 @@ class FeedSync:
                 pass
 
 
-def status_text(status: dict) -> str:
+def status_text(status: dict, label: str = "情报源") -> str:
     state = status.get("state")
     if state == "syncing":
-        return "情报源 更新中…"
+        return f"{label} 更新中…"
     if state == "error" and not status.get("domains"):
-        return "情报源 更新失败"
+        return f"{label} 更新失败"
     n = status.get("domains", 0)
     ts = status.get("last_sync") or 0
     if not n:
-        return "情报源 未同步"
+        return f"{label} 未同步"
     if ts:
-        return f"情报源 {n:,} 条 · {time.strftime('%H:%M', time.localtime(ts))}"
-    return f"情报源 {n:,} 条"
+        return f"{label} {n:,} 条 · {time.strftime('%H:%M', time.localtime(ts))}"
+    return f"{label} {n:,} 条"

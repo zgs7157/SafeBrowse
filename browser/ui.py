@@ -112,13 +112,37 @@ def start_page_html(search_url: str = "https://www.bing.com/search?q={q}") -> st
 
 
 def banned_page_html(url: str, domain: str, reason: str, hits=None,
-                     skin: float = 0.0, stamp: str = "") -> str:
-    """内容管控封禁页（与威胁警告页不同：没有"仍然访问"，域名已永久拉黑）"""
+                     skin: float = 0.0, stamp: str = "",
+                     kind: str = "live") -> str:
+    """内容管控封禁页（与威胁警告页不同：没有"仍然访问"，不给绕过的口子）
+
+    kind: live（直播画面命中） / adult（色情域名库） / gamble（赌博域名库）
+    """
     safe_url = _html.escape(url or "")
     safe_domain = _html.escape(domain or "")
     safe_reason = _html.escape(reason or "")
     hit_text = _html.escape("、".join(list(hits or [])[:8]) or "—")
     skin_text = f"{skin:.0%}" if skin else "—"
+    if kind == "adult":
+        sub = "命中色情站点域名库，不做「仍然访问」放行"
+        action = "该域名属于色情站点封杀名单，只有加入白名单才能放行"
+        tip = ("名单来自公开的成人站点台账（定时整表更新），域名一出现就拦，"
+               "页面根本不会加载。<br>若属于误封，请把站点加入白名单。")
+        extra = ""
+    elif kind == "gamble":
+        sub = "命中赌博站点域名库，不做「仍然访问」放行"
+        action = "该域名属于赌博站点封杀名单，只有加入白名单才能放行"
+        tip = ("赌博域名库随程序内置，命中即封，页面根本不会加载。<br>"
+               "若属于误封，请把站点加入白名单。")
+        extra = ""
+    else:
+        sub = "命中直播内容管控规则，不做「仍然访问」放行"
+        action = "域名已写入本地黑名单，标签页已关闭"
+        tip = ("判定由独立守卫进程完成（每 2 秒抽查一次画面与页面文字）。<br>"
+               "若属于误封，可在 设置 → 内容管控 调整豁免词，或把站点加入白名单。")
+        extra = (f'    <div><span class="k">命中特征：</span>'
+                 f'<span class="hits">{hit_text}</span></div>\n'
+                 f'    <div><span class="k">画面裸露占比：</span>{skin_text}</div>\n')
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <title>已封杀 - SafeBrowse</title>
@@ -147,22 +171,17 @@ def banned_page_html(url: str, domain: str, reason: str, hits=None,
   <div class="shield">{_SHIELD_SVG}</div>
   <div class="badge">已封杀</div>
   <h1>该站点已被 SafeBrowse 永久封杀</h1>
-  <p class="sub">命中直播内容管控规则，不做"仍然访问"放行</p>
+  <p class="sub">{sub}</p>
   <div class="domain">{safe_domain}</div>
   <div class="box">
     <div><span class="k">判定原因：</span>{safe_reason}</div>
-    <div><span class="k">命中特征：</span><span class="hits">{hit_text}</span></div>
-    <div><span class="k">画面裸露占比：</span>{skin_text}</div>
-    <div><span class="k">原始地址：</span>{safe_url}</div>
-    <div><span class="k">处置：</span>域名已写入本地黑名单，标签页已关闭</div>
+{extra}    <div><span class="k">原始地址：</span>{safe_url}</div>
+    <div><span class="k">处置：</span>{action}</div>
   </div>
   <div class="btns">
     <a class="btn" href="about:blank">返回安全页</a>
   </div>
-  <div class="tip">
-    判定由独立守卫进程完成（每 2 秒抽查一次画面与页面文字）。<br>
-    若属于误封，可在 设置 → 内容管控 调整豁免词，或把站点加入白名单。
-  </div>
+  <div class="tip">{tip}</div>
 </div></body></html>"""
 
 

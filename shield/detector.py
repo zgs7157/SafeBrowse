@@ -42,6 +42,8 @@ class ThreatDetector:
         self._trusted = set()     # 可信主域
         self._gsb = set()         # Google Safe Browsing 命中并固化到本地的域名
         self._feed = set()        # 免费情报源下发的恶意/钓鱼域名
+        self._adult = set()       # 色情站点域名库（整表）
+        self._gamble = set()      # 赌博站点域名库（整表）
         self._load_lists()
 
     # ---------- 列表加载 ----------
@@ -50,6 +52,8 @@ class ThreatDetector:
         self._trusted = self._read_list(settings.TRUSTED_FILE)
         self._gsb = self._read_list(getattr(settings, "GSB_HITS_FILE", ""))
         self._feed = self._read_list(getattr(settings, "FEED_HITS_FILE", ""))
+        self._adult = self._read_list(getattr(settings, "ADULT_HITS_FILE", ""))
+        self._gamble = self._read_list(getattr(settings, "GAMBLE_HITS_FILE", ""))
 
     @staticmethod
     def _read_list(path):
@@ -80,6 +84,16 @@ class ThreatDetector:
     def feed_count(self) -> int:
         with self._lock:
             return len(self._feed)
+
+    @property
+    def adult_count(self) -> int:
+        with self._lock:
+            return len(self._adult)
+
+    @property
+    def gamble_count(self) -> int:
+        with self._lock:
+            return len(self._gamble)
 
     def add_gsb_hit(self, domain: str, url: str = "", threats=None) -> bool:
         """把一个被 Google 判定为危险的域名写入本地名单并立即生效。
@@ -171,6 +185,15 @@ class ThreatDetector:
         if self._match(host, self._feed) and not trusted:
             return ThreatResult(level=2, reason="命中威胁情报源（钓鱼/恶意域名台账）",
                                 category="feed", domain=host, url=url, score=100)
+
+        # 内容域名库：色情 / 赌博 站点整表（见则封杀，只留白名单一个出口）
+        if getattr(settings, "ENABLE_CONTENT_DB", True) and not trusted:
+            if self._match(host, self._adult):
+                return ThreatResult(level=2, reason="命中色情站点域名库",
+                                    category="adult", domain=host, url=url, score=100)
+            if self._match(host, self._gamble):
+                return ThreatResult(level=2, reason="命中赌博站点域名库",
+                                    category="gamble", domain=host, url=url, score=100)
 
         # 可信白名单 -> 跳过情报源与启发式低置信规则
         if trusted:

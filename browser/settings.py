@@ -25,6 +25,8 @@ BLOCKLIST_FILE = os.path.join(DATA_DIR, "blocklist.txt")    # 恶意域名黑名
 TRUSTED_FILE   = os.path.join(DATA_DIR, "trusted.txt")      # 可信站点白名单（每行一个）
 GSB_HITS_FILE  = os.path.join(DATA_DIR, "gsb_hits.txt")     # Google Safe Browsing 命中并固化到本地的域名
 FEED_HITS_FILE = os.path.join(DATA_DIR, "feed_hits.txt")    # 免费情报源（钓鱼/恶意域名台账）快照
+ADULT_HITS_FILE = os.path.join(DATA_DIR, "adult_hits.txt")  # 色情站点域名库（整表，约 49 万条）
+GAMBLE_HITS_FILE = os.path.join(DATA_DIR, "gamble_hits.txt")  # 赌博站点域名库（随包内置）
 
 # ---------- 运行时文件 ----------
 HEARTBEAT_FILE = os.path.join(LOG_DIR, "heartbeat.json")    # 浏览器心跳（看门狗据此判断存活）
@@ -142,6 +144,14 @@ ENABLE_FEED = True
 FEED_INTERVAL_HOURS = 6     # 更新间隔（小时）
 FEED_TIMEOUT = 25.0         # 单个源下载超时（秒）
 
+# ---------- 内容域名库（色情 / 赌博 站点整表） ----------
+# 色情域名库来自公开的 oisd nsfw（约 49 万条），定时整表下载；
+# 赌博域名库随安装包内置（从公开综合拦截表里按赌博特征抽取）。
+# 两张表都参与域名拦截，且允许白名单豁免（误封出口），但不可被"仍然访问"绕过。
+ENABLE_CONTENT_DB = True
+CONTENT_DB_INTERVAL_HOURS = 24   # 色情域名库更新间隔（小时）
+CONTENT_DB_TIMEOUT = 200.0       # 整表下载超时（秒），国内直连约 90 秒
+
 # ---------- 直播内容管控（独立进程实时看画面） ----------
 # 开启后浏览器会拉起一个独立守卫进程，每隔几秒把当前页面的缩略画面 + 可见文字
 # 送过去判定；命中色情/赌博直播即永久拉黑该域名并关掉标签页，不给"仍然访问"。
@@ -189,6 +199,8 @@ def _load_user_config():
         "gsb_interval_minutes": "GSB_INTERVAL_MINUTES",
         "enable_feed": "ENABLE_FEED",
         "feed_interval_hours": "FEED_INTERVAL_HOURS",
+        "enable_content_db": "ENABLE_CONTENT_DB",
+        "content_db_interval_hours": "CONTENT_DB_INTERVAL_HOURS",
         "enable_live_guard": "ENABLE_LIVE_GUARD",
         "live_guard_interval": "LIVE_GUARD_INTERVAL",
         "live_skin_threshold": "LIVE_SKIN_THRESHOLD",

@@ -83,8 +83,13 @@ class SafePage(QWebEnginePage):
 
     def _block_and_warn(self, url_str, result):
         self._window.on_blocked(url_str, result)
-        html = ui.warning_page_html(url_str, result.domain, result.reason,
-                                    result.category, result.score, "危险")
+        # 内容类（色情/赌博域名库）命中：走封禁页，不给「仍然访问」
+        if result.category in ("adult", "gamble"):
+            html = ui.banned_page_html(url_str, result.domain, result.reason,
+                                       kind=result.category)
+        else:
+            html = ui.warning_page_html(url_str, result.domain, result.reason,
+                                        result.category, result.score, "危险")
         # 关键：必须在当前导航请求处理完成后再切换页面。
         # 在 acceptNavigationRequest 内直接 setHtml 会让 QtWebEngine
         # 主进程死锁（卡住），随后被看门狗判为心跳超时而强杀（闪退）。
@@ -113,6 +118,7 @@ class MainWindow(QMainWindow):
     gsb_status_signal = Signal(dict)
     gsb_hit_signal = Signal(str, str, object)
     feed_status_signal = Signal(dict)
+    content_status_signal = Signal(dict)
 
     def __init__(self):
         super().__init__()
@@ -137,6 +143,7 @@ class MainWindow(QMainWindow):
         self.detector = ThreatDetector()
         self.gsb = None          # Google Safe Browsing 同步器（未启用时为 None）
         self.feed = None         # 免费情报源同步器
+        self.content = None      # 内容域名库（色情站整表）同步器
         self.vision = None       # 画面守卫独立进程客户端（未启用时为 None）
         self._vision_timer = None
         self._vision_text = {}   # id(view) -> 上一轮取到的页面文字
@@ -173,8 +180,10 @@ class MainWindow(QMainWindow):
         self.gsb_status_signal.connect(self._apply_gsb_status)
         self.gsb_hit_signal.connect(self._apply_gsb_hit)
         self.feed_status_signal.connect(self._apply_feed_status)
+        self.content_status_signal.connect(self._apply_content_status)
         self._setup_gsb()
         self._setup_feed()
+        self._setup_content_db()
         self._setup_live_guard()
 
     # ---------------- 初始化 ----------------
@@ -273,6 +282,13 @@ class MainWindow(QMainWindow):
         self.feed_label.setCursor(Qt.PointingHandCursor)
         self.feed_label.mousePressEvent = lambda _e: self._feed_sync_now()
         sb.addPermanentWidget(self.feed_label)
+
+        self.content_label = QLabel("内容库 未加载")
+        self.content_label.setStyleSheet("color:#8a949e;padding:2px 8px;")
+        self.content_label.setToolTip("内容域名库：色情/赌博站点整表，见则封杀")
+        self.content_label.setCursor(Qt.PointingHandCursor)
+        self.content_label.mousePressEvent = lambda _e: self._content_sync_now()
+        sb.addPermanentWidget(self.content_label)
 
         # Google 情报状态（点击手动同步）
         self.gsb_label = QLabel("Google 情报 未启用")
@@ -373,6 +389,7 @@ class MainWindow(QMainWindow):
             self._apply_browser_prefs()
             self._setup_gsb()
             self._setup_feed()
+            self._setup_content_db()
             self._setup_live_guard()
             self.statusBar().showMessage(
                 "设置已保存：规则已热加载，阈值/开关/浏览偏好立即生效", 5000)
@@ -437,6 +454,89 @@ class MainWindow(QMainWindow):
             return
         self.feed.sync_now(blocking=False)
         self.statusBar().showMessage("正在更新威胁情报源…", 3000)
+
+    # ---------------- 内容域名库（色情 / 赌博 站点） ----------------
+    def _setup_content_db(self):
+        """按当前配置创建/重建内容域名库同步器"""
+        if self.content:
+            try:
+                self.content.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self.content = None
+        if not settings.ENABLE_CONTENT_DB:
+            self.content_label.setText("内容库 已关闭")
+            self.content_label.setStyleSheet("color:#8a949e;padding:2px 8px;")
+            self.content_label.setToolTip("已关闭：设置 → 内容管控 可开启")
+            return
+        self.content = feeds.FeedSync(
+            sources=feeds.ADULT_SOURCES,
+            interval_hours=settings.CONTENT_DB_INTERVAL_HOURS,
+            timeout=settings.CONTENT_DB_TIMEOUT,
+            on_status=self._on_content_status,
+            hits_file=settings.ADULT_HITS_FILE,
+            parser=feeds.parse_adult_text,
+            label="色情库",
+            max_domains=900000)
+        self._apply_content_status({"state": "idle",
+                                    "domains": self.detector.adult_count,
+                                    "last_sync": 0, "sources": [], "error": ""})
+        self.content.start()
+
+    def _on_content_status(self, status: dict):
+        self.content_status_signal.emit(dict(status))
+
+    def _apply_content_status(self, status: dict):
+        if not hasattr(self, "content_label"):
+            return
+        state = status.get("state")
+        n = status.get("domains", 0) or 0
+        adult = self.detector.adult_count
+        gamble = self.detector.gamble_count
+        if state == "syncing":
+            self.content_label.setText(
+                f"内容库 {adult / 10000:.1f} 万 ↻" if adult >= 10000
+                else "内容库 更新中…")
+            color = "#2f6fd0"
+        elif state == "error" and not adult:
+            self.content_label.setText("内容库 更新失败")
+            color = "#c0392b"
+        elif adult >= 10000:
+            self.content_label.setText(f"内容库 {adult / 10000:.1f} 万")
+            color = "#2e9e63" if state == "ok" else "#8a949e"
+        else:
+            self.content_label.setText(f"内容库 {adult:,} 条")
+            color = "#2e9e63" if state == "ok" else "#8a949e"
+        self.content_label.setStyleSheet(f"color:{color};padding:2px 8px;")
+        if state == "ok":
+            try:
+                self.detector.reload()
+            except Exception:  # noqa: BLE001
+                pass
+            adult = self.detector.adult_count
+            gamble = self.detector.gamble_count
+            src = "、".join(status.get("sources") or [])
+            self.content_label.setToolTip(
+                f"色情库已更新 {adult:,} 条，赌博库 {gamble:,} 条\n{src}\n点一下立即更新")
+        elif state == "error":
+            self.content_label.setToolTip(
+                f"更新失败：{status.get('error') or ''}\n"
+                f"本地色情库 {adult:,} 条 / 赌博库 {gamble:,} 条\n点一下重试")
+        else:
+            self.content_label.setToolTip(
+                f"色情库 {adult:,} 条 / 赌博库 {gamble:,} 条\n"
+                f"命中即封杀，白名单可豁免\n点一下立即更新")
+
+    def _content_sync_now(self):
+        if not self.content:
+            QMessageBox.information(
+                self, "内容域名库已关闭",
+                "请到 设置 → 内容管控 勾选「启用内容域名库」。\n\n"
+                "色情站点整表来自公开的 oisd nsfw（约 49 万条），"
+                "赌博站点库随安装包内置。")
+            return
+        self.content.sync_now(blocking=False)
+        self.statusBar().showMessage("正在更新内容域名库（整表约 9.7 MB，需要一两分钟）…", 6000)
 
     # ---------------- Google Safe Browsing 情报 ----------------
     def _setup_gsb(self):
@@ -1057,6 +1157,8 @@ class MainWindow(QMainWindow):
                 self.gsb.stop()
             if self.feed:
                 self.feed.stop()
+            if self.content:
+                self.content.stop()
             if self._vision_timer:
                 self._vision_timer.stop()
             if self.vision:
