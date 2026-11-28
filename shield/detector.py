@@ -119,10 +119,21 @@ class ThreatDetector:
     def ban_domain(self, domain: str, reason: str = "内容管控封杀",
                    detail: str = "") -> bool:
         """把域名写进本地黑名单（blocklist.txt）并立即生效。
-        返回 True 表示是新条目。用于色情/赌博直播封杀，重启后依然拦截。"""
+        返回 True 表示是新条目。用于色情/赌博直播封杀，重启后依然拦截。
+
+        两道闸门（v1.6.1）：
+          1. 必须是合法域名（至少 点 + 2 位后缀），about:blank 之类的伪主机一律拒绝；
+          2. 受保护平台（百度、B 站、知乎等）永不拉黑，否则一次误判会连累整个平台。
+        """
         domain = (domain or "").lower().strip().rstrip(".")
         if not domain:
             return False
+        parts = domain.split(".")
+        if len(parts) < 2 or len(parts[-1]) < 2 or not all(parts):
+            return False
+        for p in getattr(settings, "LIVE_BAN_PROTECTED", ()):
+            if domain == p or domain.endswith("." + p):
+                return False
         with self._lock:
             if self._match(domain, self._blocklist):
                 return False
@@ -168,8 +179,11 @@ class ThreatDetector:
         if host in settings.LOCAL_HOSTS or registrable in settings.LOCAL_HOSTS:
             return ThreatResult(url=url, domain=host)
 
+        # 白名单先算出来：黑名单也允许白名单豁免，避免误封变成死结
+        trusted = self._match(registrable, self._trusted)
+
         # 黑名单 -> 直接危险
-        if settings.ENABLE_BLOCKLIST and self._match(host, self._blocklist):
+        if settings.ENABLE_BLOCKLIST and self._match(host, self._blocklist) and not trusted:
             return ThreatResult(level=2, reason="命中恶意域名黑名单",
                                 category="blocklist", domain=host, url=url,
                                 score=100)
@@ -181,7 +195,6 @@ class ThreatDetector:
 
         # 免费情报源下发的恶意/钓鱼域名（整表下载，无需账号）
         # 社区台账偶有误报，因此允许白名单豁免；Google 的明确判定不在此列
-        trusted = self._match(registrable, self._trusted)
         if self._match(host, self._feed) and not trusted:
             return ThreatResult(level=2, reason="命中威胁情报源（钓鱼/恶意域名台账）",
                                 category="feed", domain=host, url=url, score=100)

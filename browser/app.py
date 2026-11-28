@@ -148,6 +148,7 @@ class MainWindow(QMainWindow):
         self._vision_timer = None
         self._vision_text = {}   # id(view) -> 上一轮取到的页面文字
         self._vision_banned = set()   # 已被内容管控封杀的域名（避免重复上报）
+        self._vision_ignored = set()  # 受保护平台命中但已忽略的域名（避免刷日志）
 
         # 网络加载状态（按标签页记录计时，用 id(view) 作键避免持有对象）
         self._net_state = {}
@@ -726,6 +727,22 @@ class MainWindow(QMainWindow):
         hits = list(resp.get("hits") or [])
         skin = float(resp.get("skin") or 0.0)
         reg = rules.registrable_domain(host) or host
+
+        # 伪主机（about:blank / 空白页 / 本地页）：没有真实域名，不参与封杀
+        if not host or "." not in host:
+            return
+
+        # 受保护平台（百度、B 站、知乎等）：只记账，不封不关，避免整站被误伤
+        for p in getattr(settings, "LIVE_BAN_PROTECTED", ()):
+            if reg == p or (reg or "").endswith("." + p):
+                key = reg or host
+                if key not in self._vision_ignored:
+                    self._vision_ignored.add(key)
+                    self._log_live(url_str, host,
+                                   dict(resp, reason=f"受保护平台，已忽略（{reason}）"))
+                self.live_label.setToolTip(
+                    f"{key} 属于受保护平台，画面命中也不封杀\n原因：{reason}")
+                return
 
         for d in (host, reg):
             if d:

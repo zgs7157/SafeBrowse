@@ -17,7 +17,7 @@ from tkinter import ttk, filedialog, messagebox
 
 APP_NAME = "SafeBrowse"
 APP_TITLE = "SafeBrowse - 沙箱防护浏览器"
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SafeBrowse"
 
 
@@ -149,8 +149,13 @@ def clear_uninstall_reg():
         pass
 
 
-def copy_tree(src, dst, progress=None, stop=None):
-    """复制目录树，progress(count, total, name) 回调"""
+def copy_tree(src, dst, progress=None, stop=None, skip_existing=()):
+    """复制目录树，progress(count, total, name) 回调
+
+    skip_existing：这些相对路径（小写、用 / 分隔）在目标已存在时不覆盖，
+    用于保护用户自己维护的名单与配置，避免升级后丢失。
+    """
+    skip = {x.lower().replace("\\", "/") for x in skip_existing}
     files = []
     for root, dirs, names in os.walk(src):
         for n in names:
@@ -162,12 +167,26 @@ def copy_tree(src, dst, progress=None, stop=None):
             return False
         rel = os.path.relpath(f, src)
         target = os.path.join(dst, rel)
+        key = rel.lower().replace("\\", "/")
+        if key in skip and os.path.exists(target):
+            done += 1
+            if progress:
+                progress(done, total, rel)
+            continue
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copy2(f, target)
         done += 1
         if progress:
             progress(done, total, rel)
     return True
+
+
+# 用户数据与运行时配置：升级时若已存在则保留，不覆盖
+PRESERVE_ON_UPGRADE = (
+    "data/blocklist.txt",
+    "data/trusted.txt",
+    "data/config.json",
+)
 
 
 def install_to(target, progress=None, stop=None):
@@ -179,7 +198,8 @@ def install_to(target, progress=None, stop=None):
         os.makedirs(target, exist_ok=True)
     except OSError as e:
         return False, f"无法创建目标目录：{e}"
-    if not copy_tree(src, target, progress=progress, stop=stop):
+    if not copy_tree(src, target, progress=progress, stop=stop,
+                     skip_existing=PRESERVE_ON_UPGRADE):
         return False, "安装被取消"
     # 复制卸载器（安装程序自身）到安装目录
     try:

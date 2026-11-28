@@ -162,6 +162,18 @@ LIVE_SKIN_THRESHOLD = 0.35       # 画面肤色像素占比阈值（超过算"�
 LIVE_EXEMPT_WORDS = ["抖音", "douyin"]   # 豁免词（逗号分隔写在设置里）
 VISION_PID_FILE = os.path.join(LOG_DIR, "vision_guard.pid")
 
+# 受保护平台：本身有内容审核，且常以「搜索页 / 入口页」形式出现。
+# 这些域名即使画面判定命中（例如在百度结果页看到成人类关键词），
+# 也只记日志、不拉黑、不关标签、不换封禁页，避免一枪打掉整个平台。
+LIVE_BAN_PROTECTED = [
+    "douyin.com", "baidu.com", "bing.com", "google.com", "zhihu.com",
+    "bilibili.com", "weibo.com", "qq.com", "weixin.qq.com", "sogou.com",
+    "so.com", "toutiao.com", "xiaohongshu.com", "kuaishou.com",
+    "taobao.com", "tmall.com", "jd.com", "163.com", "sohu.com",
+    "sina.com.cn", "youtube.com", "wikipedia.org", "github.com",
+    "microsoft.com", "apple.com", "doubao.com", "gov.cn",
+]
+
 # ---------- 用户配置持久化（设置对话框写入） ----------
 USER_CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 
