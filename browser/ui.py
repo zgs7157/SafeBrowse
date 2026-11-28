@@ -111,6 +111,61 @@ def start_page_html(search_url: str = "https://www.bing.com/search?q={q}") -> st
 </div></body></html>"""
 
 
+def banned_page_html(url: str, domain: str, reason: str, hits=None,
+                     skin: float = 0.0, stamp: str = "") -> str:
+    """内容管控封禁页（与威胁警告页不同：没有"仍然访问"，域名已永久拉黑）"""
+    safe_url = _html.escape(url or "")
+    safe_domain = _html.escape(domain or "")
+    safe_reason = _html.escape(reason or "")
+    hit_text = _html.escape("、".join(list(hits or [])[:8]) or "—")
+    skin_text = f"{skin:.0%}" if skin else "—"
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>已封杀 - SafeBrowse</title>
+<style>
+  body {{ margin:0; min-height:100vh; background:#160b0e; color:#f6e9ec;
+        font-family:"Microsoft YaHei","Segoe UI",sans-serif;
+        display:flex; align-items:center; justify-content:center; }}
+  .wrap {{ max-width:620px; padding:36px 24px; text-align:center; }}
+  .shield {{ color:#ff4d4d; }}
+  .badge {{ display:inline-block; background:#ff4d4d; color:#160b0e; font-weight:800;
+           padding:5px 16px; border-radius:14px; font-size:13px; letter-spacing:2px; }}
+  h1 {{ font-size:27px; margin:16px 0 6px; letter-spacing:1px; }}
+  .sub {{ color:#c98f99; font-size:13px; margin-bottom:18px; }}
+  .domain {{ color:#ff9b9b; word-break:break-all; font-size:17px; margin:8px 0 18px; }}
+  .box {{ background:#241216; border:1px solid #5a222b; border-radius:12px;
+         padding:16px 20px; text-align:left; font-size:14px; margin-bottom:20px; }}
+  .box div {{ margin:7px 0; line-height:1.5; }}
+  .k {{ color:#ffb3b3; }}
+  .hits {{ color:#ffd9a0; word-break:break-all; }}
+  .btns {{ display:flex; gap:12px; justify-content:center; }}
+  .btn {{ text-decoration:none; padding:10px 24px; border-radius:8px; font-size:14px;
+         color:#160b0e; background:#ff4d4d; font-weight:700; border:1px solid #ff4d4d; }}
+  .tip {{ margin-top:16px; font-size:12px; color:#8f6f78; line-height:1.6; }}
+</style></head>
+<body><div class="wrap">
+  <div class="shield">{_SHIELD_SVG}</div>
+  <div class="badge">已封杀</div>
+  <h1>该站点已被 SafeBrowse 永久封杀</h1>
+  <p class="sub">命中直播内容管控规则，不做"仍然访问"放行</p>
+  <div class="domain">{safe_domain}</div>
+  <div class="box">
+    <div><span class="k">判定原因：</span>{safe_reason}</div>
+    <div><span class="k">命中特征：</span><span class="hits">{hit_text}</span></div>
+    <div><span class="k">画面裸露占比：</span>{skin_text}</div>
+    <div><span class="k">原始地址：</span>{safe_url}</div>
+    <div><span class="k">处置：</span>域名已写入本地黑名单，标签页已关闭</div>
+  </div>
+  <div class="btns">
+    <a class="btn" href="about:blank">返回安全页</a>
+  </div>
+  <div class="tip">
+    判定由独立守卫进程完成（每 2 秒抽查一次画面与页面文字）。<br>
+    若属于误封，可在 设置 → 内容管控 调整豁免词，或把站点加入白名单。
+  </div>
+</div></body></html>"""
+
+
 def warning_page_html(url: str, domain: str, reason: str, category: str,
                       score: int, level_label: str) -> str:
     """威胁警告页。url 用于"仍然访问"按钮。"""

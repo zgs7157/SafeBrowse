@@ -7,6 +7,7 @@ import os
 import time
 
 from PySide6.QtCore import QUrl, QTimer, Qt, Signal
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (QApplication, QLineEdit, QMainWindow, QMessageBox,
                                QTabWidget, QToolBar, QLabel, QVBoxLayout, QWidget,
                                QPushButton)
@@ -20,7 +21,7 @@ from browser import extensions, network_status, settings, ui
 from browser.extension_dialog import ExtensionDialog
 from browser.settings_dialog import SettingsDialog
 from shield.detector import ThreatDetector, ThreatResult
-from shield import feeds, gsb_sync, quarantine, safebrowsing
+from shield import feeds, gsb_sync, quarantine, rules, safebrowsing, vision_guard
 
 FORCE_FRAGMENT = "#__safebrowse_force__"
 
@@ -136,6 +137,10 @@ class MainWindow(QMainWindow):
         self.detector = ThreatDetector()
         self.gsb = None          # Google Safe Browsing 同步器（未启用时为 None）
         self.feed = None         # 免费情报源同步器
+        self.vision = None       # 画面守卫独立进程客户端（未启用时为 None）
+        self._vision_timer = None
+        self._vision_text = {}   # id(view) -> 上一轮取到的页面文字
+        self._vision_banned = set()   # 已被内容管控封杀的域名（避免重复上报）
 
         # 网络加载状态（按标签页记录计时，用 id(view) 作键避免持有对象）
         self._net_state = {}
@@ -170,6 +175,7 @@ class MainWindow(QMainWindow):
         self.feed_status_signal.connect(self._apply_feed_status)
         self._setup_gsb()
         self._setup_feed()
+        self._setup_live_guard()
 
     # ---------------- 初始化 ----------------
     def _make_profile(self):
@@ -251,6 +257,14 @@ class MainWindow(QMainWindow):
         self.net_label.setCursor(Qt.PointingHandCursor)
         self.net_label.mousePressEvent = lambda _e: self._show_network_hint()
         sb.addPermanentWidget(self.net_label)
+
+        # 内容管控状态（点击立即抽查一次画面）
+        self.live_label = QLabel("直播监控 关")
+        self.live_label.setStyleSheet("color:#8a949e;padding:2px 8px;")
+        self.live_label.setToolTip("内容管控：色情/赌博直播自动封杀")
+        self.live_label.setCursor(Qt.PointingHandCursor)
+        self.live_label.mousePressEvent = lambda _e: self._vision_tick()
+        sb.addPermanentWidget(self.live_label)
 
         # 情报源状态（点击手动更新）
         self.feed_label = QLabel("情报源 未同步")
@@ -359,6 +373,7 @@ class MainWindow(QMainWindow):
             self._apply_browser_prefs()
             self._setup_gsb()
             self._setup_feed()
+            self._setup_live_guard()
             self.statusBar().showMessage(
                 "设置已保存：规则已热加载，阈值/开关/浏览偏好立即生效", 5000)
 
@@ -500,6 +515,170 @@ class MainWindow(QMainWindow):
             return
         self.gsb.sync_now(blocking=False)
         self.statusBar().showMessage("正在同步 Google 情报…", 3000)
+
+    # ---------------- 直播内容管控（独立进程看画面） ----------------
+    def _setup_live_guard(self):
+        """按配置拉起/重建画面守卫进程。保存设置后也会走这里。"""
+        if self._vision_timer:
+            try:
+                self._vision_timer.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self._vision_timer = None
+        if self.vision:
+            try:
+                self.vision.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self.vision = None
+
+        if not settings.ENABLE_LIVE_GUARD:
+            self.live_label.setText("直播监控 关")
+            self.live_label.setStyleSheet("color:#8a949e;padding:2px 8px;")
+            self.live_label.setToolTip("已关闭：设置 → 内容管控 可开启")
+            return
+
+        guard = vision_guard.VisionGuard(
+            project_root=settings.PROJECT_ROOT,
+            exempt_words=settings.LIVE_EXEMPT_WORDS,
+            skin_threshold=settings.LIVE_SKIN_THRESHOLD)
+        if not guard.start():
+            self.live_label.setText("直播监控 异常")
+            self.live_label.setStyleSheet("color:#c0392b;padding:2px 8px;")
+            self.live_label.setToolTip(
+                f"守卫进程启动失败：{guard.last_error or '未知原因'}\n点一下重试")
+            self.vision = guard
+            return
+
+        self.vision = guard
+        self.live_label.setText("直播监控 开")
+        self.live_label.setStyleSheet("color:#2e9e63;padding:2px 8px;")
+        self.live_label.setToolTip(
+            f"每 {settings.LIVE_GUARD_INTERVAL:g} 秒抽查一次当前页画面与文字\n"
+            f"豁免词：{'、'.join(settings.LIVE_EXEMPT_WORDS) or '无'}\n"
+            f"肤色阈值：{settings.LIVE_SKIN_THRESHOLD:.0%}\n点一下立即抽查")
+
+        self._vision_timer = QTimer(self)
+        self._vision_timer.timeout.connect(self._vision_tick)
+        self._vision_timer.start(max(1, int(settings.LIVE_GUARD_INTERVAL * 1000)))
+
+    @staticmethod
+    def _grab_thumb(view, w=96, h=54):
+        """把当前页画面缩成 96×54 的 RGB888，供守卫进程统计肤色"""
+        try:
+            img = view.grab().toImage()
+            if img.isNull():
+                return b"", 0, 0
+            small = img.scaled(w, h, Qt.IgnoreAspectRatio,
+                               Qt.SmoothTransformation)
+            small = small.convertToFormat(QImage.Format.Format_RGB888)
+            row_bytes = w * 3
+            buf = bytearray()
+            for y in range(h):
+                line = small.scanLine(y)
+                buf += bytes(line[:row_bytes])
+            return bytes(buf), w, h
+        except Exception:  # noqa: BLE001
+            return b"", 0, 0
+
+    def _vision_tick(self):
+        """定时抽查：抓帧 + 取页面文字 -> 交给守卫进程判定"""
+        guard = self.vision
+        if guard is None or not guard.alive:
+            return
+        view = self.tabs.currentWidget()
+        if view is None:
+            return
+        url_str = view.url().toString()
+        if not url_str or url_str.startswith("safe-browse://"):
+            return
+        host = rules.extract_domain(url_str) or ""
+        if host and host in self._vision_banned:
+            return
+
+        # 文字取上一轮的缓存（异步抓取，本轮先把请求发出去，零阻塞）
+        text = self._vision_text.get(id(view), "")
+        title = view.title() or ""
+        rgb, w, h = self._grab_thumb(view)
+        try:
+            view.page().runJavaScript(
+                "(document.body?document.body.innerText:'').slice(0,6000)",
+                lambda r, v=view: self._vision_text.__setitem__(id(v), r or ""))
+        except Exception:  # noqa: BLE001
+            pass
+
+        resp = guard.judge(text, title, url_str, rgb, w, h)
+        if not resp:
+            if guard.last_error:
+                self.live_label.setToolTip(f"守卫进程异常：{guard.last_error}")
+            return
+        if resp.get("blocked"):
+            self._ban_live_site(view, url_str, host, resp)
+        else:
+            self.live_label.setToolTip(
+                f"已抽查 {guard.frames} 帧 · 封杀 {guard.blocked} 次\n"
+                f"最近一次画面肤色占比 {resp.get('skin', 0):.0%}\n"
+                f"豁免词：{'、'.join(settings.LIVE_EXEMPT_WORDS) or '无'}\n点一下立即抽查")
+
+    def _ban_live_site(self, view, url_str, host, resp):
+        """内容管控命中：永久拉黑域名 + 关掉同域标签 + 换成封禁页（无"仍然访问"）"""
+        reason = resp.get("reason") or "命中直播内容管控规则"
+        hits = list(resp.get("hits") or [])
+        skin = float(resp.get("skin") or 0.0)
+        reg = rules.registrable_domain(host) or host
+
+        for d in (host, reg):
+            if d:
+                self._vision_banned.add(d)
+        try:
+            self.detector.ban_domain(reg or host, "内容管控封杀", reason)
+        except Exception:  # noqa: BLE001
+            pass
+
+        # 关掉同一域名的其它标签，避免换标签继续播
+        others = []
+        for i in range(self.tabs.count()):
+            w = self.tabs.widget(i)
+            if w is None or w is view:
+                continue
+            try:
+                h2 = rules.extract_domain(w.url().toString()) or ""
+            except Exception:  # noqa: BLE001
+                h2 = ""
+            if h2 and (h2 == host or (reg and h2.endswith(reg))):
+                others.append(i)
+        for i in reversed(others):
+            try:
+                self.close_tab(i)
+            except Exception:  # noqa: BLE001
+                pass
+
+        self._blocked_count += 1
+        self._update_counts()
+        self._set_shield_state(2)
+        self.status_label.setText(f"内容管控封杀：{reg or host}（{reason}）")
+        self.live_label.setText("直播监控 已封杀")
+        self.live_label.setStyleSheet(
+            "color:#ffffff;background:#d03b3b;border-radius:4px;padding:2px 8px;")
+        self._log_live(url_str, host, resp)
+
+        html = ui.banned_page_html(url_str, reg or host, reason, hits, skin)
+        QTimer.singleShot(0, lambda v=view: v.setHtml(
+            html, QUrl("safe-browse://blocked/")))
+
+    def _log_live(self, url_str, host, resp):
+        try:
+            os.makedirs(settings.INCIDENT_DIR, exist_ok=True)
+            with open(os.path.join(settings.INCIDENT_DIR, "live_guard.log.jsonl"),
+                      "a", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "url": url_str, "domain": host,
+                    "reason": resp.get("reason"), "category": resp.get("category"),
+                    "hits": resp.get("hits"), "skin": resp.get("skin"),
+                }, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     # ---------------- 浏览偏好（脚本 / 图片 / 缩放） ----------------
     def _apply_view_prefs(self, view):
@@ -878,6 +1057,10 @@ class MainWindow(QMainWindow):
                 self.gsb.stop()
             if self.feed:
                 self.feed.stop()
+            if self._vision_timer:
+                self._vision_timer.stop()
+            if self.vision:
+                self.vision.stop()
         except Exception:  # noqa: BLE001
             pass
         # 正常退出标记：看门狗据此结束自己，而不是触发应急

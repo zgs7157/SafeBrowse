@@ -125,6 +125,12 @@ def run_watchdog(project_root):
     watchdog_main()
 
 
+def run_vision_guard(port, project_root):
+    """画面守卫模式入口：由 exe --vision-guard 或 vision_guard.py 调用"""
+    from shield.vision_guard import run_guard
+    return run_guard(int(port), 0)
+
+
 def run_selftest(project_root):
     """引擎自检（无 GUI）：打包后可执行 SafeBrowse.exe --selftest 验证检测引擎与规则文件"""
     from shield.detector import ThreatDetector
@@ -171,12 +177,16 @@ def main():
     # ---- 看门狗 / 自检模式：无窗口后台运行 ----
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--watchdog", action="store_true")
+    parser.add_argument("--vision-guard", action="store_true")
+    parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--project", default=None)
     args, _ = parser.parse_known_args()
     if args.watchdog:
         run_watchdog(args.project or settings.PROJECT_ROOT)
         return 0
+    if args.vision_guard:
+        return run_vision_guard(args.port, args.project or settings.PROJECT_ROOT)
     if args.selftest:
         return run_selftest(args.project or settings.PROJECT_ROOT)
 

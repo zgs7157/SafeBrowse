@@ -32,3 +32,5 @@ tests/_*.log
 
 # 打包产物（发布走 Releases，不进仓库）
 *.zip
+
+_build*.log

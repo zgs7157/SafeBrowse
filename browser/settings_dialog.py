@@ -166,6 +166,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self.tab_trust, "白名单")
         tabs.addTab(self._build_params_tab(), "防护参数")
         tabs.addTab(self._build_intel_tab(), "威胁情报")
+        tabs.addTab(self._build_control_tab(), "内容管控")
         tabs.addTab(self._build_general_tab(), "通用")
         tabs.addTab(self._build_browse_tab(), "浏览控制")
         lay.addWidget(tabs, 1)
@@ -497,6 +498,55 @@ class SettingsDialog(QDialog):
         self._refresh_feed_hits()
         return w
 
+    # ---- 内容管控页 ----
+    def _build_control_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+
+        self.cb_live = QCheckBox("启用直播内容管控（独立进程实时抽查画面）")
+        self.cb_live.setChecked(settings.ENABLE_LIVE_GUARD)
+        lay.addWidget(self.cb_live)
+
+        grid = QGridLayout()
+        grid.addWidget(QLabel("抽查间隔（秒）"), 0, 0)
+        self.spin_live_interval = QSpinBox()
+        self.spin_live_interval.setRange(1, 30)
+        self.spin_live_interval.setValue(
+            max(1, min(30, int(round(settings.LIVE_GUARD_INTERVAL)))))
+        grid.addWidget(self.spin_live_interval, 0, 1)
+
+        grid.addWidget(QLabel("画面裸露占比阈值（%）"), 1, 0)
+        self.spin_live_skin = QSpinBox()
+        self.spin_live_skin.setRange(10, 90)
+        self.spin_live_skin.setSingleStep(5)
+        self.spin_live_skin.setValue(
+            int(round(settings.LIVE_SKIN_THRESHOLD * 100)))
+        grid.addWidget(self.spin_live_skin, 1, 1)
+
+        grid.addWidget(QLabel("豁免关键词（逗号分隔）"), 2, 0)
+        self.edit_exempt = QLineEdit("，".join(settings.LIVE_EXEMPT_WORDS))
+        self.edit_exempt.setPlaceholderText("抖音，douyin")
+        grid.addWidget(self.edit_exempt, 2, 1)
+        lay.addLayout(grid)
+
+        tip = QLabel(
+            "判定方式：浏览器另起一个守卫进程，每隔几秒拿走当前页的缩略画面（96×54）\n"
+            "与可见文字，做两件事——统计肤色像素占比、扫描色情/赌博/直播特征词。\n\n"
+            "封杀条件（任一命中即封，不给「仍然访问」）：\n"
+            "  · 命中明牌站点特征（香蕉直播、蜜桃直播、新葡京等）\n"
+            "  · 色情词 + 直播特征，或色情词 ≥ 2 条\n"
+            "  · 赌博词 + （直播特征 或 赌博词 ≥ 2 条）\n"
+            "  · 画面肤色占比超阈值 + 页面有直播/色情迹象\n\n"
+            "封杀动作：域名永久写入黑名单、同域标签页一并关闭、事件记入\n"
+            "logs\\incidents\\live_guard.log.jsonl，换标签也进不去。\n\n"
+            "豁免：页面属于豁免关键词（默认抖音/douyin，域名、标题或正文命中）时整体放行，\n"
+            "在抖音里刷到擦边内容不处理。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#666;background:#fdf3f4;padding:10px;border-radius:6px;")
+        lay.addWidget(tip)
+        lay.addStretch(1)
+        return w
+
     def _refresh_feed_hits(self):
         try:
             with open(settings.FEED_HITS_FILE, "r", encoding="utf-8") as f:
@@ -629,6 +679,14 @@ class SettingsDialog(QDialog):
         settings.ENABLE_FEED = self.cb_feed.isChecked()
         settings.FEED_INTERVAL_HOURS = int(self.spin_feed_interval.value())
 
+        # ---- 内容管控：直播画面监控 ----
+        exempt_raw = self.edit_exempt.text().replace("，", ",")
+        exempt_words = [x.strip() for x in exempt_raw.split(",") if x.strip()]
+        settings.ENABLE_LIVE_GUARD = self.cb_live.isChecked()
+        settings.LIVE_GUARD_INTERVAL = float(self.spin_live_interval.value())
+        settings.LIVE_SKIN_THRESHOLD = self.spin_live_skin.value() / 100.0
+        settings.LIVE_EXEMPT_WORDS = exempt_words
+
         # 持久化
         try:
             os.makedirs(settings.DATA_DIR, exist_ok=True)
@@ -656,6 +714,10 @@ class SettingsDialog(QDialog):
                     "gsb_interval_minutes": settings.GSB_INTERVAL_MINUTES,
                     "enable_feed": settings.ENABLE_FEED,
                     "feed_interval_hours": settings.FEED_INTERVAL_HOURS,
+                    "enable_live_guard": settings.ENABLE_LIVE_GUARD,
+                    "live_guard_interval": settings.LIVE_GUARD_INTERVAL,
+                    "live_skin_threshold": settings.LIVE_SKIN_THRESHOLD,
+                    "live_exempt_words": settings.LIVE_EXEMPT_WORDS,
                 }, f, ensure_ascii=False, indent=2)
         except OSError as e:
             QMessageBox.critical(self, "保存失败",

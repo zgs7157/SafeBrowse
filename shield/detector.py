@@ -101,6 +101,27 @@ class ThreatDetector:
                 pass
         return True
 
+    # ---------- 内容管控命中：永久拉黑域名 ----------
+    def ban_domain(self, domain: str, reason: str = "内容管控封杀",
+                   detail: str = "") -> bool:
+        """把域名写进本地黑名单（blocklist.txt）并立即生效。
+        返回 True 表示是新条目。用于色情/赌博直播封杀，重启后依然拦截。"""
+        domain = (domain or "").lower().strip().rstrip(".")
+        if not domain:
+            return False
+        with self._lock:
+            if self._match(domain, self._blocklist):
+                return False
+            self._blocklist.add(domain)
+            try:
+                os.makedirs(os.path.dirname(settings.BLOCKLIST_FILE), exist_ok=True)
+                note = reason + (f"（{detail}）" if detail else "")
+                with open(settings.BLOCKLIST_FILE, "a", encoding="utf-8") as f:
+                    f.write(f"{domain}  # {note}\n")
+            except OSError:
+                pass
+        return True
+
     # ---------- 域名匹配 ----------
     @staticmethod
     def _match(domain, entries):

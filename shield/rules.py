@@ -91,8 +91,10 @@ def extract_domain(url: str):
 
 
 def registrable_domain(host: str) -> str:
-    """提取注册主域（二级或公共后缀为三段）"""
+    """提取注册主域（二级或公共后缀为三段）。IP 地址原样返回。"""
     if not host:
+        return host
+    if _is_ip(host):
         return host
     labels = host.split(".")
     if len(labels) <= 2:

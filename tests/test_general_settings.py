@@ -38,12 +38,13 @@ app = QApplication([])
 det = ThreatDetector()
 dlg = sd.SettingsDialog(det, None)
 
-# 1) 5 个标签页齐全
+# 1) 7 个标签页齐全
 from PySide6.QtWidgets import QTabWidget  # noqa: E402
 tw = dlg.findChild(QTabWidget)
 names = [tw.tabText(i) for i in range(tw.count())]
-assert names == ["黑名单", "白名单", "防护参数", "威胁情报", "通用", "浏览控制"], names
-print("[PASS] 6 个标签页：", " / ".join(names))
+assert names == ["黑名单", "白名单", "防护参数", "威胁情报", "内容管控",
+                 "通用", "浏览控制"], names
+print("[PASS] 7 个标签页：", " / ".join(names))
 
 # 2) 通用页初始值与 settings 一致
 assert dlg.combo_start.currentData() == settings.START_PAGE_MODE

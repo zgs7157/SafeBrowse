@@ -142,6 +142,16 @@ ENABLE_FEED = True
 FEED_INTERVAL_HOURS = 6     # 更新间隔（小时）
 FEED_TIMEOUT = 25.0         # 单个源下载超时（秒）
 
+# ---------- 直播内容管控（独立进程实时看画面） ----------
+# 开启后浏览器会拉起一个独立守卫进程，每隔几秒把当前页面的缩略画面 + 可见文字
+# 送过去判定；命中色情/赌博直播即永久拉黑该域名并关掉标签页，不给"仍然访问"。
+# 页面属于抖音（域名/标题/正文出现豁免词）时整体放行。
+ENABLE_LIVE_GUARD = True
+LIVE_GUARD_INTERVAL = 2.0        # 送检间隔（秒）
+LIVE_SKIN_THRESHOLD = 0.35       # 画面肤色像素占比阈值（超过算"裸露面积异常"）
+LIVE_EXEMPT_WORDS = ["抖音", "douyin"]   # 豁免词（逗号分隔写在设置里）
+VISION_PID_FILE = os.path.join(LOG_DIR, "vision_guard.pid")
+
 # ---------- 用户配置持久化（设置对话框写入） ----------
 USER_CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 
@@ -179,6 +189,10 @@ def _load_user_config():
         "gsb_interval_minutes": "GSB_INTERVAL_MINUTES",
         "enable_feed": "ENABLE_FEED",
         "feed_interval_hours": "FEED_INTERVAL_HOURS",
+        "enable_live_guard": "ENABLE_LIVE_GUARD",
+        "live_guard_interval": "LIVE_GUARD_INTERVAL",
+        "live_skin_threshold": "LIVE_SKIN_THRESHOLD",
+        "live_exempt_words": "LIVE_EXEMPT_WORDS",
     }
     for key, attr in mapping.items():
         if key in cfg and isinstance(cfg[key], type(globals().get(attr))):
