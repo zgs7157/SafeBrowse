@@ -1,6 +1,7 @@
 # 构建产物
 build/
 build3/
+build_setup/
 dist/
 dist3/
 installer/
@@ -37,3 +38,6 @@ tests/_*.log
 *.zip
 
 _build*.log
+
+# 用户导入的扩展包（运行时数据）
+extensions/

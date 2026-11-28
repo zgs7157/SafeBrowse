@@ -184,9 +184,40 @@ python tests\selftest.py
 **为什么不是直接装 Edge 的 `.crx` 扩展？**
 QtWebEngine 6.11 的扩展管理器（`QWebEngineExtensionManager`）能安装、能启用 ManifestV3
 扩展包，但实测 **content script 不会注入页面、service worker 注册失败**——也就是装上了
-却改不了网页行为；Edge 商店的 CRX 下载端点也返回 500。因此扩展库改用内核真正支持的
-`QWebEngineScript` 注入（`ApplicationWorld` + `DocumentReady`）实现等价功能，
-扩展库里可以点「浏览 Edge 加载项商店」查看对应扩展作参考。
+却改不了网页行为；Edge 商店的 CRX 下载端点也返回 500。因此内置扩展改用内核真正支持的
+`QWebEngineScript` 注入实现等价功能，扩展库里可以点「浏览 Edge 加载项商店」查看对应扩展作参考。
+
+### 7.1 导入第三方扩展包（v1.6.4 新增「扩展搬运器」）
+
+既然扩展运行时是空的，就绕开它：**直接把扩展包里的 `content_scripts` 拆出来，用
+`QWebEngineScript` 注进页面。**
+
+扩展库窗口底部「📦 已导入的扩展包」区，点「导入 .crx / .zip」选文件即可，也支持直接选
+解压后的文件夹。导入后会显示兼容性判定：
+
+| 徽标 | 含义 | 实际效果 |
+|---|---|---|
+| **可用** | 纯前端内容脚本，不需后台 | 完整生效 |
+| **部分可用** | 带后台 service worker，或依赖 `webRequest`/`declarativeNetRequest`/`scripting`/`nativeMessaging`/`cookies` 等 API | 页面侧脚本会跑，但需要后台配合的那部分（配置下发、跨页统计、请求改写）不会生效 |
+| **缺文件** | manifest 声明的 js/css 在包里找不到 | 不注入 |
+| **不支持** | 没有 `content_scripts`，逻辑全在后台 | 不注入 |
+
+导入的包放在 `extensions\` 下，勾选启用后写入 `data\config.json` 的
+`enabled_porter_exts`，下次启动自动恢复。搬运时会做这些事：
+
+- **CRX3 / CRX2 / 裸 zip / 文件夹**都能解，`Cr24` 头按格式跳过（校验签名不验，只取 zip 段），带目录穿越防护；
+- manifest 在子目录里也能找到；
+- Chrome match pattern → 正则（`*://*.a.com/*`、`<all_urls>`，自动容忍 `:端口`），命中才执行；
+- **`chrome.*` 兼容层**：`storage.local/sync/session`（落地到 localStorage）、`runtime.id / getManifest /
+  getURL / sendMessage / onMessage`、`i18n.getMessage`，够多数读写型扩展跑起来；
+- content_scripts 里的 CSS 一次性插成 `<style>`；
+- **单个 js 文件执行出错不会拖垮其他文件**，错误攒在 `window.__sbx_errors` 里便于排查。
+
+实测（v1.6.4）：自建测试扩展注入后能改 DOM、写 `chrome.storage`；Dark Reader 官方包
+（4.9.135，398 KB 脚本）导入判定「部分可用」，注入无异常但页面不变暗——它要等后台下发
+配色配置，这正是搬运的边界。
+
+安全提示：**导入的扩展包里的 JS 会在你的浏览器里真实执行**，只导入你信得过的来源。
 
 ---
 

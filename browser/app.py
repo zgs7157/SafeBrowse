@@ -231,6 +231,9 @@ class MainWindow(QMainWindow):
 
         self.address = QLineEdit()
         self.address.setPlaceholderText("输入网址，按回车访问（危险站点将被自动拦截）")
+        # 封顶：否则地址栏会吃掉全部余量，把右侧「规则/设置/扩展」挤进溢出菜单
+        self.address.setMaximumWidth(760)
+        self.address.setMinimumWidth(140)
         self.address.returnPressed.connect(self._navigate)
         tb.addWidget(self.address)
 
@@ -914,7 +917,7 @@ class MainWindow(QMainWindow):
         # 先移除本应用管理的旧脚本，避免重复或残留
         try:
             for s in list(coll.toList()):
-                if s.name().startswith("sb-ext-"):
+                if s.name().startswith(("sb-ext-", "sb-porter-")):
                     coll.remove(s)
         except Exception:  # noqa: BLE001
             pass
@@ -931,6 +934,23 @@ class MainWindow(QMainWindow):
                 coll.insert(s)
             except Exception:  # noqa: BLE001
                 pass
+        # 扩展搬运器：已导入扩展包的 content_scripts 也做成常驻脚本
+        try:
+            from browser import porter
+            for name, src, run_at in porter.build_all_scripts():
+                s = QWebEngineScript()
+                s.setName(name)
+                s.setSourceCode(src)
+                s.setInjectionPoint(
+                    QWebEngineScript.InjectionPoint.DocumentCreation
+                    if run_at == "start"
+                    else QWebEngineScript.InjectionPoint.DocumentReady)
+                # 搬运的扩展脚本跑在页面主世界：不少扩展要读页面全局变量
+                s.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+                s.setRunsOnSubFrames(True)
+                coll.insert(s)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _apply_extensions(self):
         """设置变更后：重建常驻脚本，并立刻作用于已打开的标签页"""
@@ -955,10 +975,12 @@ class MainWindow(QMainWindow):
         dlg = ExtensionDialog(self)
         if dlg.exec():
             settings.ENABLED_EXTENSIONS = dlg.enabled_ids()
+            settings.ENABLED_PORTER_EXTS = dlg.porter_enabled_ids()
             self._apply_extensions()
             self._persist_extensions()
-            on = len(settings.ENABLED_EXTENSIONS)
-            self.statusBar().showMessage(f"扩展已应用（启用 {on} 项）", 4000)
+            on = len(settings.ENABLED_EXTENSIONS) + len(settings.ENABLED_PORTER_EXTS)
+            self.statusBar().showMessage(
+                f"扩展已应用（启用 {on} 项），已打开的页面刷新后生效", 5000)
 
     def _persist_extensions(self):
         """只更新 config.json 里的 enabled_extensions，不影响其它设置"""
@@ -972,6 +994,7 @@ class MainWindow(QMainWindow):
         if not isinstance(cfg, dict):
             cfg = {}
         cfg["enabled_extensions"] = settings.ENABLED_EXTENSIONS
+        cfg["enabled_porter_exts"] = list(settings.ENABLED_PORTER_EXTS)
         try:
             os.makedirs(settings.DATA_DIR, exist_ok=True)
             with open(settings.USER_CONFIG_FILE, "w", encoding="utf-8") as f:
@@ -1268,3 +1291,5 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
         event.accept()
+
+

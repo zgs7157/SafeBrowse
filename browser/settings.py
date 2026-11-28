@@ -23,6 +23,8 @@ PROFILE_DIR   = os.path.join(PROJECT_ROOT, "profile")       # 浏览器独立用
 
 BLOCKLIST_FILE = os.path.join(DATA_DIR, "blocklist.txt")    # 恶意域名黑名单（每行一个，支持 # 注释）
 LIVE_BAN_FILE  = os.path.join(DATA_DIR, "live_ban.txt")     # 内容管控永久封杀名单（色情/赌博，不给「仍然访问」）
+PORTED_EXT_DIR = os.path.join(PROJECT_ROOT, "extensions")   # 扩展搬运器：已导入的扩展包（v1.6.4）
+ENABLED_PORTER_EXTS = []                                    # 启用中的搬运扩展 id（读 config.json）
 TRUSTED_FILE   = os.path.join(DATA_DIR, "trusted.txt")      # 可信站点白名单（每行一个）
 GSB_HITS_FILE  = os.path.join(DATA_DIR, "gsb_hits.txt")     # Google Safe Browsing 命中并固化到本地的域名
 FEED_HITS_FILE = os.path.join(DATA_DIR, "feed_hits.txt")    # 免费情报源（钓鱼/恶意域名台账）快照
@@ -204,6 +206,7 @@ def _load_user_config():
         "enable_js": "ENABLE_JS",
         "enable_images": "ENABLE_IMAGES",
         "enabled_extensions": "ENABLED_EXTENSIONS",
+        "enabled_porter_exts": "ENABLED_PORTER_EXTS",
         "perf_mode": "PERF_MODE",
         "enable_net_hint": "ENABLE_NET_HINT",
         "enable_gsb": "ENABLE_GSB",
