@@ -30,6 +30,7 @@ SEX_TERMS = (
     "裸聊", "裸体", "露点", "脱衣", "艳舞", "钢管舞", "大秀", "主播大秀", "裸舞",
     "私密秀", "私密直播", "福利视频", "福利姬", "福利直播", "深夜直播",
     "情色", "色播", "黄色网站", "成人网站", "艳照", "番号", "无码", "有码",
+    "套图", "私房照", "性感写真", "福利图", "裸照", "偷拍",
     "约炮", "约啪", "援交", "一夜情", "楼凤", "外围女", "特殊服务", "上门服务",
     "性爱", "性服务", "做爱", "口交", "群交", "换妻", "调教", "性虐",
     "情趣内衣", "自慰", "开房视频", "偷拍视频", "迷奸", "萝莉", "正太",
@@ -236,12 +237,15 @@ class Verdict:
 def judge(text: str = "", title: str = "", url: str = "",
           skin: float = 0.0, exempt_words=None,
           skin_threshold: float = DEFAULT_SKIN_THRESHOLD,
-          frames=None, text_len=None, blob_doc: bool = False) -> Verdict:
+          frames=None, text_len=None, blob_doc: bool = False,
+          frame: dict = None, img_count: int = 0) -> Verdict:
     """核心判定。返回 Verdict；blocked=True 表示应当立即封杀。
 
     frames   : 页面内嵌 iframe 的地址列表（用于识别空壳跳板页）
     text_len : 主文档可见文字长度（不给则用 len(text)）
     blob_doc : 主文档是 blob: 内存文档（v1.6.5，域名判定在这里天然失效）
+    frame    : analyze_frame() 的产物（v1.6.7），带局部裸色块与裁黑边占比
+    img_count: 视口内大图数量（v1.6.7），图片墙判定用
     """
     ex = tuple(exempt_words) if exempt_words else DEFAULT_EXEMPT
     skin = max(0.0, min(1.0, float(skin or 0.0)))
@@ -307,6 +311,48 @@ def judge(text: str = "", title: str = "", url: str = "",
                        reason=f"画面大面积裸露（肤色占比 {skin:.0%}，页面无健身/泳装等良性特征）",
                        category="visual", hits=[], skin=skin)
 
+    # 5.2) 图片墙 / 图库（v1.6.7）：整屏平均被缩略图稀释，改看局部裸色块
+    #      一屏十几张缩略图，每张裸图只占 1/10 面积，整屏平均永远到不了 30%，
+    #      但按 8×5 网格切开，那一小块仍然是一整块裸色。
+    if frame and not scene:
+        try:
+            max_cell = float(frame.get("max_cell") or 0.0)
+            hot = int(frame.get("hot_cells") or 0)
+            white = int(frame.get("white_cells") or 0)
+        except (TypeError, ValueError):
+            max_cell, hot, white = 0.0, 0, 0
+        n_img = int(img_count or 0)
+        if n_img >= 3 and hot >= 2 and max_cell >= 0.75:
+            return Verdict(
+                True,
+                reason=(f"图库页：视口内 {n_img} 张大图，画面有 {hot} 块区域几乎全为"
+                        f"裸露人像（单块最高 {max_cell:.0%}）"),
+                category="visual", hits=[], skin=skin)
+        if n_img >= 1 and white >= 3 and max_cell >= 0.90:
+            return Verdict(
+                True,
+                reason=(f"画面多处整块裸露（{white} 块区域 ≥90%，最高 {max_cell:.0%}）"),
+                category="visual", hits=[], skin=skin)
+
+    # 5.3) 视频站：上下/左右黑边把整屏平均拉低，按有效画面重算
+    #      三个前提缺一不可：画面里没有图片墙、裁掉的边带确实是黑的
+    #      （平均亮度 <10 且占面积 ≥8%）、有效区露得多。少一个就可能是
+    #      深色主题网站被误当成「有黑边」。
+    if frame and not scene and int(img_count or 0) == 0:
+        try:
+            core = float(frame.get("skin_core") or 0.0)
+            pad_frac = float(frame.get("pad_frac") or 0.0)
+            pad_luma = float(frame.get("pad_luma") or 0.0)
+        except (TypeError, ValueError):
+            core, pad_frac, pad_luma = 0.0, 0.0, 0.0
+        if (core >= 0.50 and core - skin >= 0.12
+                and pad_frac >= 0.08 and pad_luma < 10):
+            return Verdict(
+                True,
+                reason=(f"视频画面有效区裸露面积异常（裁掉 {pad_frac:.0%} 黑边后 "
+                        f"{core:.0%}，整屏仅 {skin:.0%}）"),
+                category="visual", hits=[], skin=skin)
+
     # 5.1) 画面裸露面积异常 + 任意色情/赌博/强直播迹象 -> 封
     if skin >= skin_threshold and not scene:
         clue = sex or gamb or strong_live
@@ -366,6 +412,19 @@ def judge(text: str = "", title: str = "", url: str = "",
     return Verdict(False, skin=skin)
 
 
+def _is_skin(r: int, g: int, b: int) -> bool:
+    """单像素肤色判定（YCbCr 窗口 + 亮度下限）。
+
+    v1.6.7 把亮度下限从 50 放到 40、色度窗口略微放宽，
+    为的是覆盖暗光直播与偏深肤色——原来这类画面统计出来接近 0。
+    纯黑/深灰仍然排除（亮度或 Cr 落在窗口外）。
+    """
+    cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b
+    cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b
+    luma = 0.299 * r + 0.587 * g + 0.114 * b
+    return 75 <= cb <= 128 and 132 <= cr <= 176 and luma > 40
+
+
 def skin_ratio(rgb: bytes, width: int, height: int) -> float:
     """统计缩略图里肤色像素的占比（YCbCr 判定）。
     rgb 为 RGB888 连续字节，长度需 >= width*height*3；
@@ -378,12 +437,113 @@ def skin_ratio(rgb: bytes, width: int, height: int) -> float:
     hit = 0
     for i in range(total):
         j = i * 3
-        r = rgb[j]
-        g = rgb[j + 1]
-        b = rgb[j + 2]
-        cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b
-        cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b
-        if 77 <= cb <= 127 and 133 <= cr <= 173 and \
-                (0.299 * r + 0.587 * g + 0.114 * b) > 50:
+        if _is_skin(rgb[j], rgb[j + 1], rgb[j + 2]):
             hit += 1
     return hit / total
+
+
+# v1.6.7：分块网格（8 列 × 5 行）
+GRID_X = 8
+GRID_Y = 5
+
+
+def analyze_frame(rgb: bytes, width: int, height: int) -> dict:
+    """一帧画面的多粒度统计，解决「整屏平均」被稀释的老问题。
+
+    返回：
+      skin        整屏平均肤色占比（老口径，保持兼容）
+      skin_core   裁掉黑边后的有效画面占比（视频站黑边会把平均值拉低一半）
+      max_cell    8×5 网格里单块最高的肤色占比
+      hot_cells   肤色 ≥60% 的格子数
+      white_cells 肤色 ≥82% 的格子数
+      valid       这一帧是否可用
+
+    为什么需要这些：
+      图片墙一屏挂十几张缩略图，每张裸图只占屏幕 1/10，整屏平均永远到不了
+      30% 阈值；但把它当作「局部」看，那一小块仍然是一整块裸色。
+    """
+    out = {"skin": 0.0, "skin_core": 0.0, "max_cell": 0.0, "hot_cells": 0,
+           "white_cells": 0, "pad_frac": 0.0, "pad_luma": 0.0,
+           "valid": False, "w": int(width), "h": int(height)}
+    if not rgb or width <= 0 or height <= 0:
+        return out
+    need = width * height * 3
+    if len(rgb) < need:
+        return out
+
+    def row_dark(y: int) -> bool:
+        base = y * width * 3
+        dark = 0
+        for x in range(width):
+            j = base + x * 3
+            if 0.299 * rgb[j] + 0.587 * rgb[j + 1] + 0.114 * rgb[j + 2] < 14:
+                dark += 1
+        return dark >= width * 0.95
+
+    def col_dark(x: int) -> bool:
+        dark = 0
+        for y in range(height):
+            j = (y * width + x) * 3
+            if 0.299 * rgb[j] + 0.587 * rgb[j + 1] + 0.114 * rgb[j + 2] < 14:
+                dark += 1
+        return dark >= height * 0.95
+
+    # 上下黑边 / 左右黑边（16:9 视频、竖屏视频各占一种）
+    # 阈值必须压在「真黑」上（亮度 < 14）：深色主题网站的 #111212 亮度约 18，
+    # 否则整片深色背景会被当成黑边裁掉，有效区占比虚高，反过来误封正常站点。
+    y0, y1 = 0, height
+    while y0 < height and row_dark(y0):
+        y0 += 1
+    while y1 > y0 and row_dark(y1 - 1):
+        y1 -= 1
+    if (y1 - y0) < height * 0.5:        # 黑边吃掉一半以上，判定不可靠，放弃裁剪
+        y0, y1 = 0, height
+    x0, x1 = 0, width
+    while x0 < width and col_dark(x0):
+        x0 += 1
+    while x1 > x0 and col_dark(x1 - 1):
+        x1 -= 1
+    if (x1 - x0) < width * 0.30:
+        x0, x1 = 0, width
+
+    cw = max(1, width // GRID_X)
+    ch = max(1, height // GRID_Y)
+    cell_hit = [0] * (GRID_X * GRID_Y)
+    cell_tot = [0] * (GRID_X * GRID_Y)
+    hit = core_hit = core_tot = 0
+    pad_tot = pad_sum = 0
+
+    for y in range(height):
+        cy = min(GRID_Y - 1, y // ch)
+        row = y * width
+        in_core_y = y0 <= y < y1
+        for x in range(width):
+            j = (row + x) * 3
+            r, g, b = rgb[j], rgb[j + 1], rgb[j + 2]
+            s = _is_skin(r, g, b)
+            cx = min(GRID_X - 1, x // cw)
+            k = cy * GRID_X + cx
+            cell_tot[k] += 1
+            if s:
+                hit += 1
+                cell_hit[k] += 1
+            if in_core_y and x0 <= x < x1:
+                core_tot += 1
+                if s:
+                    core_hit += 1
+            else:
+                # 被裁掉的边带：记下面积和平均亮度，供上层确认「这真是黑边」
+                pad_tot += 1
+                pad_sum += 0.299 * r + 0.587 * g + 0.114 * b
+
+    total = width * height
+    out["skin"] = hit / total
+    out["skin_core"] = (core_hit / core_tot) if core_tot else out["skin"]
+    out["pad_frac"] = pad_tot / total
+    out["pad_luma"] = (pad_sum / pad_tot) if pad_tot else 0.0
+    ratios = [cell_hit[k] / cell_tot[k] for k in range(GRID_X * GRID_Y) if cell_tot[k]]
+    out["max_cell"] = max(ratios) if ratios else 0.0
+    out["hot_cells"] = sum(1 for r in ratios if r >= 0.60)
+    out["white_cells"] = sum(1 for r in ratios if r >= 0.82)
+    out["valid"] = True
+    return out

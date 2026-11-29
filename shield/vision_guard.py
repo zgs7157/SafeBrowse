@@ -71,7 +71,8 @@ def handle_request(req: dict, exempt_words=None, skin_threshold=DEFAULT_SKIN_THR
             raw = base64.b64decode(b64)
         except (ValueError, TypeError):
             raw = b""
-    skin = vision.skin_ratio(raw, w, h) if raw else 0.0
+    frame = vision.analyze_frame(raw, w, h) if raw else None
+    skin = frame["skin"] if frame else 0.0
     v = vision.judge(text=req.get("text") or "",
                      title=req.get("title") or "",
                      url=req.get("url") or "",
@@ -80,10 +81,17 @@ def handle_request(req: dict, exempt_words=None, skin_threshold=DEFAULT_SKIN_THR
                      skin_threshold=skin_threshold,
                      frames=req.get("frames") or None,
                      text_len=req.get("text_len"),
-                     blob_doc=bool(req.get("blob_doc")))
+                     blob_doc=bool(req.get("blob_doc")),
+                     frame=frame,
+                     img_count=int(req.get("img_count") or 0))
     resp = v.as_dict()
     resp["seq"] = seq
     resp["pid"] = os.getpid()
+    if frame:
+        resp["cells"] = {"max": round(frame["max_cell"], 3),
+                         "hot": frame["hot_cells"],
+                         "white": frame["white_cells"],
+                         "core": round(frame["skin_core"], 3)}
     return resp
 
 
@@ -323,7 +331,8 @@ class VisionGuard:
     # ---------- 对外接口 ----------
     def judge(self, text: str, title: str, url: str,
               rgb: bytes = b"", width: int = 0, height: int = 0,
-              frames=None, text_len=None, blob_doc=False) -> dict | None:
+              frames=None, text_len=None, blob_doc=False,
+              img_count: int = 0) -> dict | None:
         """送一帧给守卫进程判定，返回 dict（含 blocked/reason/hits/skin）。"""
         if self._sock is None:
             if not self._try_restart():
@@ -339,6 +348,7 @@ class VisionGuard:
             "frames": [str(x)[:500] for x in (frames or [])][:8],
             "text_len": text_len,
             "blob_doc": bool(blob_doc),
+            "img_count": int(img_count or 0),
         }
         if not self._send(req):
             if self._try_restart() and self._send(req):

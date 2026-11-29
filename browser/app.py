@@ -63,7 +63,19 @@ _STRUCT_JS = r"""
   bf = m.length;
   var bl = [], mp4 = document.querySelectorAll('video[src^="blob:"], source[src^="blob:"]');
   for (var k = 0; k < mp4.length && bl.length < 4; k++) bl.push(mp4[k].src.slice(0, 200));
-  return JSON.stringify({n: t.length, f: f, b: b, bf: bf, bl: bl});
+  // v1.6.7：视口内大图数量（图片墙靠它与局部裸色块配合判定）
+  var vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
+  var im = document.querySelectorAll('img, canvas');
+  var big = 0;
+  for (var q = 0; q < im.length && big < 40; q++) {
+    var el = im[q];
+    var rc = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (!rc) continue;
+    if (rc.width < 80 || rc.height < 60) continue;
+    if (rc.bottom < 0 || rc.top > vh || rc.right < 0 || rc.left > vw) continue;
+    if (rc.width * rc.height >= vw * vh * 0.03) big++;
+  }
+  return JSON.stringify({n: t.length, f: f, b: b, bf: bf, bl: bl, i: big});
 }catch(e){ return '{}'; }})()
 """.strip()
 
@@ -816,10 +828,13 @@ class MainWindow(QMainWindow):
         # 文字取上一轮的缓存（异步抓取，本轮先把请求发出去，零阻塞）
         text = self._vision_text.get(id(view), "")
         struct = self._vision_struct.get(id(view))
-        if struct:
+        if struct and len(struct) >= 4:
+            text_len, frames, blob_doc, img_count = struct
+        elif struct:
             text_len, frames, blob_doc = struct
+            img_count = 0
         else:
-            text_len, frames, blob_doc = None, None, False
+            text_len, frames, blob_doc, img_count = None, None, False, 0
         title = view.title() or ""
         rgb, w, h = self._grab_thumb(view)
         try:
@@ -837,7 +852,8 @@ class MainWindow(QMainWindow):
 
         resp = guard.judge(text, title, url_str, rgb, w, h,
                            frames=frames, text_len=text_len,
-                           blob_doc=blob_doc or url_str.startswith("blob:"))
+                           blob_doc=blob_doc or url_str.startswith("blob:"),
+                           img_count=img_count)
         if not resp:
             if guard.last_error:
                 self.live_label.setToolTip(f"守卫进程异常：{guard.last_error}")
@@ -845,7 +861,8 @@ class MainWindow(QMainWindow):
         # 记住本轮判定依据，供点击状态栏查看「为什么封/为什么没封」
         self._vision_last = {"resp": dict(resp), "url": url_str, "host": host,
                              "title": title, "text_len": len(text or ""),
-                             "frames": list(frames or []), "shell_len": text_len}
+                             "frames": list(frames or []), "shell_len": text_len,
+                             "img_count": img_count}
         if resp.get("blocked"):
             self._ban_live_site(view, url_str, host, resp)
         else:
@@ -867,7 +884,8 @@ class MainWindow(QMainWindow):
         # 也算「内存级伪装」，同样按内容证据判定
         if int(obj.get("bl") or 0) >= 0 and int(obj.get("bf") or 0) > 0:
             blob_doc = True
-        self._vision_struct[id(view)] = (int(obj.get("n") or 0), frames, blob_doc)
+        self._vision_struct[id(view)] = (int(obj.get("n") or 0), frames, blob_doc,
+                                         int(obj.get("i") or 0))
 
     def _show_vision_diag(self):
         """点状态栏：立即抽查一次，并说明这一轮「为什么封 / 为什么没封」"""
@@ -887,6 +905,18 @@ class MainWindow(QMainWindow):
             f"页面：{d.get('title') or '（无标题）'}",
             f"域名：{d.get('host') or '—'}",
             f"画面肤色占比：{skin:.0%}（判定阈值 {thr:.0%}，超过 55% 直接封）",
+        ]
+        cells = resp.get("cells") or {}
+        if cells:
+            lines.append(
+                f"局部裸色块：最高单块 {float(cells.get('max') or 0):.0%}，"
+                f"≥60% 的块 {int(cells.get('hot') or 0)} 个，"
+                f"≥82% 的块 {int(cells.get('white') or 0)} 个")
+            lines.append(f"裁掉黑边后占比：{float(cells.get('core') or 0):.0%}")
+        lines.append(
+            f"视口内大图数量：{int(d.get('img_count') or 0)} 张"
+            f"（≥3 张且有两块以上全裸即判定为图库）")
+        lines += [
             f"文字命中特征：{'、'.join(hits[:6]) if hits else '无'}",
             f"取到的页面文字：{d.get('text_len', 0)} 字",
         ]
@@ -902,9 +932,15 @@ class MainWindow(QMainWindow):
             lines.append("结论：放行")
             lines.append("")
             lines.append("没封的常见原因：")
-            lines.append("· 画面肤色没到阈值：页面是图片墙/文字列表，裸露面积不够")
+            lines.append("· 图片墙整屏平均没到阈值：v1.6.7 起改看局部方块，"
+                         "两块以上全裸即封，仍没封说明每张图只露得很小")
             lines.append("· 页面文字里没有可识别关键词：内容全在视频流里，抓不到文字")
+            lines.append("· 命中良性场景词（健身/瑜伽/泳装/摄影展等），画面规则整体豁免")
             lines.append("· 命中豁免词（抖音 / douyin）")
+            lines.append("· 内容藏在跨域 iframe 里：主文档抓不到文字，只看到外框")
+            lines.append("· 首屏是年龄确认 / 登录墙，真实画面还没出来")
+            lines.append("· 域名是新站或共享域名（Cloudflare Pages / Vercel / github.io），"
+                         "域名库没收录")
             lines.append("· 域名已在色情/赌博域名库里本该直接封 —— 那说明是名单没收录")
         QMessageBox.information(self, "内容管控 · 本次抽查", "\n".join(lines))
 
