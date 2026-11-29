@@ -4,6 +4,7 @@
 即使误入危险网站、电脑即将中病毒，防护也会**自动启动并阻断**，而不是等病毒发作后才反应。
 
 - 开源仓库：<https://github.com/zgs7157/SafeBrowse>
+- 开源协议：MIT（见 [LICENSE](LICENSE)）
 - 运行环境：Windows + Python 3.13+
 - 浏览器内核：Chromium（QtWebEngine / PySide6 6.11.2，自带多进程沙箱）
 
@@ -736,3 +737,12 @@ data\dns_poison_ips.txt   污染 IP 池（每行一个，封杀站点自动登�
 
 自测：`python tests\test_guard_v165.py`（31 条，零信任 / blob / DNS / 封禁页）。
 
+
+---
+
+## 许可证
+
+本项目以 **MIT License** 开源，全文见 [LICENSE](LICENSE)。
+
+你可以自由使用、修改、分发、商用，唯一要求是保留版权声明与许可声明。
+软件按「现状」提供，不附带任何担保。
