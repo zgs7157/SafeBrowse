@@ -30,6 +30,8 @@ GSB_HITS_FILE  = os.path.join(DATA_DIR, "gsb_hits.txt")     # Google Safe Browsi
 FEED_HITS_FILE = os.path.join(DATA_DIR, "feed_hits.txt")    # 免费情报源（钓鱼/恶意域名台账）快照
 ADULT_HITS_FILE = os.path.join(DATA_DIR, "adult_hits.txt")  # 色情站点域名库（整表，约 49 万条）
 GAMBLE_HITS_FILE = os.path.join(DATA_DIR, "gamble_hits.txt")  # 赌博站点域名库（随包内置）
+DNS_CACHE_FILE = os.path.join(DATA_DIR, "dns_cache.json")     # 域名 -> IP 解析缓存（v1.6.5）
+DNS_POISON_FILE = os.path.join(DATA_DIR, "dns_poison_ips.txt")  # 已封杀站点用过的 IP（污染池，v1.6.5）
 
 # ---------- 运行时文件 ----------
 HEARTBEAT_FILE = os.path.join(LOG_DIR, "heartbeat.json")    # 浏览器心跳（看门狗据此判断存活）
@@ -155,6 +157,21 @@ ENABLE_CONTENT_DB = True
 CONTENT_DB_INTERVAL_HOURS = 24   # 色情域名库更新间隔（小时）
 CONTENT_DB_TIMEOUT = 200.0       # 整表下载超时（秒），国内直连约 90 秒
 
+# ---------- 零信任（v1.6.5） ----------
+# 白名单只豁免「域名库 / 启发式」这类没有证据的判定；
+# 一旦拿到内容证据（画面/文字判定命中）或明确情报（Google 判定、污染 IP），
+# 白名单也不能把它捞出来——否则白名单就是一条现成的越狱通道。
+ENABLE_ZERO_TRUST = True
+
+# ---------- DNS 解析核验（v1.6.5） ----------
+# 域名天天换，IP 换得没那么勤：把被内容管控封杀的站点解析出的 IP 记进污染池，
+# 之后任何域名只要解析到这些 IP，直接封（踢掉换皮域名）。
+# 另外：域名解析到内网/保留地址（10.x / 127.x / 192.168.x / 0.0.0.0）时提示疑似劫持。
+ENABLE_DNS_GUARD = True
+DNS_CACHE_TTL = 600.0            # 解析结果缓存（秒）
+DNS_RESOLVE_TIMEOUT = 2.0        # 单次解析超时（秒）
+DNS_HIJACK_HINT = True           # 解析到保留地址时给"疑似劫持"提示
+
 # ---------- 直播内容管控（独立进程实时看画面） ----------
 # 开启后浏览器会拉起一个独立守卫进程，每隔几秒把当前页面的缩略画面 + 可见文字
 # 送过去判定；命中色情/赌博直播即永久拉黑该域名并关掉标签页，不给"仍然访问"。
@@ -217,6 +234,8 @@ def _load_user_config():
         "feed_interval_hours": "FEED_INTERVAL_HOURS",
         "enable_content_db": "ENABLE_CONTENT_DB",
         "content_db_interval_hours": "CONTENT_DB_INTERVAL_HOURS",
+        "enable_zero_trust": "ENABLE_ZERO_TRUST",
+        "enable_dns_guard": "ENABLE_DNS_GUARD",
         "enable_live_guard": "ENABLE_LIVE_GUARD",
         "live_guard_interval": "LIVE_GUARD_INTERVAL",
         "live_skin_threshold": "LIVE_SKIN_THRESHOLD",
@@ -228,3 +247,4 @@ def _load_user_config():
 
 
 _load_user_config()
+

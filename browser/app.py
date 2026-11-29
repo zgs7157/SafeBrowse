@@ -21,7 +21,8 @@ from browser import extensions, network_status, settings, ui
 from browser.extension_dialog import ExtensionDialog
 from browser.settings_dialog import SettingsDialog
 from shield.detector import ThreatDetector, ThreatResult
-from shield import feeds, gsb_sync, quarantine, rules, safebrowsing, vision_guard
+from shield import (dnsguard, feeds, gsb_sync, quarantine, rules, safebrowsing,
+                    vision_guard)
 
 FORCE_FRAGMENT = "#__safebrowse_force__"
 
@@ -42,7 +43,13 @@ _STRUCT_JS = r"""
   var t = document.body ? (document.body.innerText || '') : '';
   var f = [], l = document.querySelectorAll('iframe');
   for (var i = 0; i < l.length && f.length < 8; i++) { if (l[i].src) f.push(l[i].src); }
-  return JSON.stringify({n: t.length, f: f});
+  // v1.6.5：blob: 内存文档识别（没有域名可查的那种页面）
+  var b = (location.protocol === 'blob:') ? 1 : 0;
+  var bf = 0, m = document.querySelectorAll('iframe[src^="blob:"],embed[src^="blob:"],object[data^="blob:"]');
+  bf = m.length;
+  var bl = [], mp4 = document.querySelectorAll('video[src^="blob:"], source[src^="blob:"]');
+  for (var k = 0; k < mp4.length && bl.length < 4; k++) bl.push(mp4[k].src.slice(0, 200));
+  return JSON.stringify({n: t.length, f: f, b: b, bf: bf, bl: bl});
 }catch(e){ return '{}'; }})()
 """.strip()
 
@@ -94,7 +101,7 @@ class SafePage(QWebEnginePage):
     def _block_and_warn(self, url_str, result):
         self._window.on_blocked(url_str, result)
         # 内容类（色情/赌博域名库、内容管控永久封杀）命中：走封禁页，不给「仍然访问」
-        if result.category in ("adult", "gamble", "live"):
+        if result.category in ("adult", "gamble", "live", "dns", "blob"):
             html = ui.banned_page_html(url_str, result.domain, result.reason,
                                        kind=result.category)
         else:
@@ -129,6 +136,7 @@ class MainWindow(QMainWindow):
     gsb_hit_signal = Signal(str, str, object)
     feed_status_signal = Signal(dict)
     content_status_signal = Signal(dict)
+    dns_result_signal = Signal(str, dict)   # DNS 核验结果（v1.6.5）
 
     def __init__(self):
         super().__init__()
@@ -159,6 +167,7 @@ class MainWindow(QMainWindow):
         self._vision_text = {}   # id(view) -> 上一轮取到的页面文字
         self._vision_struct = {}  # id(view) -> (可见文字长度, [iframe 地址]) 识别空壳跳板页
         self._vision_banned = set()   # 已被内容管控封杀的域名（避免重复上报）
+        self._dns_last = {}           # host -> 最近一次 DNS 核验结果（v1.6.5）
         self._vision_ignored = set()  # 受保护平台命中但已忽略的域名（避免刷日志）
 
         # 网络加载状态（按标签页记录计时，用 id(view) 作键避免持有对象）
@@ -193,6 +202,7 @@ class MainWindow(QMainWindow):
         self.gsb_hit_signal.connect(self._apply_gsb_hit)
         self.feed_status_signal.connect(self._apply_feed_status)
         self.content_status_signal.connect(self._apply_content_status)
+        self.dns_result_signal.connect(self._on_dns_result)
         self._setup_gsb()
         self._setup_feed()
         self._setup_content_db()
@@ -369,6 +379,63 @@ class MainWindow(QMainWindow):
             self.address.setText(s)
             self._set_shield_state(self.detector.check_url(s).level)
 
+    # ---------------- DNS 核验（v1.6.5） ----------------
+    def _prime_dns(self, url_str):
+        """后台解析一次目标域名（不阻塞导航），结果通过信号回主线程"""
+        if not getattr(settings, "ENABLE_DNS_GUARD", True):
+            return
+        try:
+            host = (rules.extract_domain(url_str) or "").lower()
+        except Exception:  # noqa: BLE001
+            return
+        if not host or "." not in host or dnsguard.is_ip_literal(host):
+            return
+        dnsguard.prime(host, lambda res, h=host: self.dns_result_signal.emit(h, res or {}))
+
+    def _on_dns_result(self, host, res):
+        """解析结果回到主线程：命中污染 IP 且当前页正是该域名 -> 立即封"""
+        self._dns_last[host] = res
+        if not res.get("poison"):
+            return
+        view = self.tabs.currentWidget()
+        if view is None:
+            return
+        cur = (rules.extract_domain(view.url().toString()) or "").lower()
+        if not cur:
+            return
+        if not (cur == host or cur.endswith("." + host) or host.endswith("." + cur)):
+            return
+        self._ban_dns_site(view, host, res)
+
+    def _ban_dns_site(self, view, host, res):
+        """换皮域名：解析到已封杀站点用过的 IP"""
+        ips = res.get("poison") or []
+        reason = (f"DNS 核验命中：该域名解析到已封杀站点用过的 IP（{'、'.join(ips[:3])}），"
+                  f"判定为换皮域名")
+        reg = rules.registrable_domain(host) or host
+        # 受保护平台不因为 IP 连坐被整站封掉
+        for p in getattr(settings, "LIVE_BAN_PROTECTED", ()):
+            if reg == p or reg.endswith("." + p):
+                self.status_label.setText(f"DNS 核验：{reg} 属受保护平台，已忽略")
+                return
+        for d in (host, reg):
+            if d:
+                self._vision_banned.add(d)
+        try:
+            self.detector.ban_domain(reg, "DNS 核验封杀", reason)
+        except Exception:  # noqa: BLE001
+            pass
+        self._blocked_count += 1
+        self._update_counts()
+        self._set_shield_state(2)
+        self.status_label.setText(f"DNS 核验封杀：{reg}")
+        html = ui.banned_page_html(view.url().toString(), reg, reason, ips[:3], 0.0,
+                                   kind="dns")
+        QTimer.singleShot(0, lambda v=view: v.setHtml(
+            html, QUrl("safe-browse://blocked/")))
+        self._log_live(view.url().toString(), host,
+                       {"reason": reason, "category": "dns", "hits": ips[:3], "skin": 0})
+
     def _on_url_changed(self, view, url):
         if view is not self.tabs.currentWidget():
             return
@@ -382,6 +449,7 @@ class MainWindow(QMainWindow):
         else:
             self.address.setText(s)
             self._set_shield_state(self.detector.check_url(s).level)
+            self._prime_dns(s)
             if self.gsb:
                 self.gsb.note_visit(s)
 
@@ -678,6 +746,17 @@ class MainWindow(QMainWindow):
         self._vision_timer.start(max(1, int(settings.LIVE_GUARD_INTERVAL * 1000)))
 
     @staticmethod
+    def _host_of(url_str):
+        """取真实承载域名。blob: 页面本身没有域名，取内嵌 origin。"""
+        s = url_str or ""
+        if s.startswith("blob:"):
+            s = s[5:]
+        try:
+            return (rules.extract_domain(s) or "").lower()
+        except Exception:  # noqa: BLE001
+            return ""
+
+    @staticmethod
     def _grab_thumb(view, w=96, h=54):
         """把当前页画面缩成 96×54 的 RGB888，供守卫进程统计肤色"""
         try:
@@ -707,7 +786,7 @@ class MainWindow(QMainWindow):
         url_str = view.url().toString()
         if not url_str or url_str.startswith("safe-browse://"):
             return
-        host = rules.extract_domain(url_str) or ""
+        host = self._host_of(url_str)
         if host and host in self._vision_banned:
             return
 
@@ -715,9 +794,9 @@ class MainWindow(QMainWindow):
         text = self._vision_text.get(id(view), "")
         struct = self._vision_struct.get(id(view))
         if struct:
-            text_len, frames = struct
+            text_len, frames, blob_doc = struct
         else:
-            text_len, frames = None, None
+            text_len, frames, blob_doc = None, None, False
         title = view.title() or ""
         rgb, w, h = self._grab_thumb(view)
         try:
@@ -734,7 +813,8 @@ class MainWindow(QMainWindow):
             pass
 
         resp = guard.judge(text, title, url_str, rgb, w, h,
-                           frames=frames, text_len=text_len)
+                           frames=frames, text_len=text_len,
+                           blob_doc=blob_doc or url_str.startswith("blob:"))
         if not resp:
             if guard.last_error:
                 self.live_label.setToolTip(f"守卫进程异常：{guard.last_error}")
@@ -758,8 +838,13 @@ class MainWindow(QMainWindow):
             obj = json.loads(raw) if isinstance(raw, str) else {}
         except (ValueError, TypeError):
             return
-        self._vision_struct[id(view)] = (int(obj.get("n") or 0),
-                                         [str(x) for x in (obj.get("f") or [])])
+        frames = [str(x) for x in (obj.get("f") or [])]
+        blob_doc = bool(obj.get("b")) or int(obj.get("bf") or 0) > 0
+        # 主文档虽然还是 https，但整页内容由一个 blob: 播放/渲染节点承载，
+        # 也算「内存级伪装」，同样按内容证据判定
+        if int(obj.get("bl") or 0) >= 0 and int(obj.get("bf") or 0) > 0:
+            blob_doc = True
+        self._vision_struct[id(view)] = (int(obj.get("n") or 0), frames, blob_doc)
 
     def _show_vision_diag(self):
         """点状态栏：立即抽查一次，并说明这一轮「为什么封 / 为什么没封」"""
@@ -830,6 +915,11 @@ class MainWindow(QMainWindow):
             self.detector.ban_domain(reg or host, "内容管控封杀", reason)
         except Exception:  # noqa: BLE001
             pass
+        # v1.6.5：这个域名用过的 IP 记进污染池，后续换皮域名解析到同 IP 直接封
+        try:
+            dnsguard.remember(reg or host)
+        except Exception:  # noqa: BLE001
+            pass
 
         # 关掉同一域名的其它标签，避免换标签继续播
         others = []
@@ -858,7 +948,8 @@ class MainWindow(QMainWindow):
             "color:#ffffff;background:#d03b3b;border-radius:4px;padding:2px 8px;")
         self._log_live(url_str, host, resp)
 
-        html = ui.banned_page_html(url_str, reg or host, reason, hits, skin)
+        kind = resp.get("category") if resp.get("category") in ("dns", "blob") else "live"
+        html = ui.banned_page_html(url_str, reg or host, reason, hits, skin, kind=kind)
         QTimer.singleShot(0, lambda v=view: v.setHtml(
             html, QUrl("safe-browse://blocked/")))
 
@@ -1291,5 +1382,11 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
         event.accept()
+
+
+
+
+
+
 
 

@@ -532,6 +532,16 @@ class SettingsDialog(QDialog):
         self.cb_live.setChecked(settings.ENABLE_LIVE_GUARD)
         lay.addWidget(self.cb_live)
 
+        self.cb_zero_trust = QCheckBox(
+            "零信任：白名单压不住内容证据（已判定违规的站点加白也照样封）")
+        self.cb_zero_trust.setChecked(getattr(settings, "ENABLE_ZERO_TRUST", True))
+        lay.addWidget(self.cb_zero_trust)
+
+        self.cb_dns_guard = QCheckBox(
+            "DNS 核验：解析到已封杀站点的 IP 即按换皮域名封杀")
+        self.cb_dns_guard.setChecked(getattr(settings, "ENABLE_DNS_GUARD", True))
+        lay.addWidget(self.cb_dns_guard)
+
         grid = QGridLayout()
         grid.addWidget(QLabel("抽查间隔（秒）"), 0, 0)
         self.spin_live_interval = QSpinBox()
@@ -729,6 +739,8 @@ class SettingsDialog(QDialog):
         exempt_raw = self.edit_exempt.text().replace("，", ",")
         exempt_words = [x.strip() for x in exempt_raw.split(",") if x.strip()]
         settings.ENABLE_LIVE_GUARD = self.cb_live.isChecked()
+        settings.ENABLE_ZERO_TRUST = self.cb_zero_trust.isChecked()
+        settings.ENABLE_DNS_GUARD = self.cb_dns_guard.isChecked()
         settings.LIVE_GUARD_INTERVAL = float(self.spin_live_interval.value())
         settings.LIVE_SKIN_THRESHOLD = self.spin_live_skin.value() / 100.0
         settings.LIVE_EXEMPT_WORDS = exempt_words
@@ -766,6 +778,8 @@ class SettingsDialog(QDialog):
                     "live_exempt_words": settings.LIVE_EXEMPT_WORDS,
                     "enable_content_db": settings.ENABLE_CONTENT_DB,
                     "content_db_interval_hours": settings.CONTENT_DB_INTERVAL_HOURS,
+                    "enable_zero_trust": settings.ENABLE_ZERO_TRUST,
+                    "enable_dns_guard": settings.ENABLE_DNS_GUARD,
                 }, f, ensure_ascii=False, indent=2)
         except OSError as e:
             QMessageBox.critical(self, "保存失败",

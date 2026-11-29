@@ -7,19 +7,23 @@ import threading
 from urllib.parse import urlparse
 
 from browser import settings
-from shield import rules
+from shield import dnsguard, rules
 
 
 class ThreatResult:
-    __slots__ = ("level", "reason", "category", "domain", "url", "score")
+    __slots__ = ("level", "reason", "category", "domain", "url", "score",
+                 "whitelisted", "evidence")
 
-    def __init__(self, level=0, reason="", category="", domain="", url="", score=0):
+    def __init__(self, level=0, reason="", category="", domain="", url="", score=0,
+                 whitelisted=False, evidence=""):
         self.level = level        # 0 安全 / 1 可疑 / 2 危险
         self.reason = reason
         self.category = category
         self.domain = domain
         self.url = url
         self.score = score
+        self.whitelisted = whitelisted   # 命中白名单（v1.6.5：不再等于放行）
+        self.evidence = evidence         # 零信任拦截时的证据说明
 
     @property
     def safe(self):
@@ -206,13 +210,23 @@ class ThreatDetector:
         if host in settings.LOCAL_HOSTS or registrable in settings.LOCAL_HOSTS:
             return ThreatResult(url=url, domain=host)
 
-        # 白名单先算出来：黑名单也允许白名单豁免，避免误封变成死结
+        # 白名单先算出来：只豁免「没有证据」的域名库/启发式判定（见 v1.6.5 零信任）
         trusted = self._match(registrable, self._trusted)
+        zero_trust = bool(getattr(settings, "ENABLE_ZERO_TRUST", True))
 
         # 内容管控永久封杀（色情/赌博）-> 优先，且走不可绕过的封禁页
-        if settings.ENABLE_BLOCKLIST and self._match(host, self._live_ban) and not trusted:
-            return ThreatResult(level=2, reason="内容管控永久封杀（色情/赌博站点）",
-                                category="live", domain=host, url=url, score=100)
+        # 零信任：这是「内容证据」，白名单也压不住；只有关闭零信任时才回到老逻辑
+        if settings.ENABLE_BLOCKLIST and self._match(host, self._live_ban) \
+                and not (trusted and not zero_trust):
+            extra = ""
+            if trusted:
+                extra = "（该域名在白名单里，但已有内容证据 —— 零信任拦截）"
+            return ThreatResult(level=2,
+                                reason="内容管控永久封杀（色情/赌博站点）" + extra,
+                                category="live", domain=host, url=url, score=100,
+                                whitelisted=trusted,
+                                evidence="live_ban 名单命中" if not trusted else
+                                         "白名单 + 内容证据，按零信任优先级拦截")
 
         # 黑名单 -> 直接危险
         if settings.ENABLE_BLOCKLIST and self._match(host, self._blocklist) and not trusted:
@@ -240,9 +254,30 @@ class ThreatDetector:
                 return ThreatResult(level=2, reason="命中赌博站点域名库",
                                     category="gamble", domain=host, url=url, score=100)
 
+        # DNS 核验（v1.6.5）：解析到已被封杀站点用过的 IP -> 换皮域名，直接封。
+        # 只查缓存，不在这里发网络请求（避免阻塞导航）。
+        if getattr(settings, "ENABLE_DNS_GUARD", True):
+            dns = dnsguard.lookup_cached(host)
+            if dns:
+                if dns.get("poison"):
+                    return ThreatResult(
+                        level=2,
+                        reason=(f"DNS 核验：该域名解析到已封杀站点用过的 IP "
+                                f"（{dns['poison'][0]}），判定为换皮域名"),
+                        category="dns", domain=host, url=url, score=95,
+                        whitelisted=trusted,
+                        evidence="污染 IP：" + "、".join(dns["poison"][:3]))
+                if dns.get("hijack") and not trusted:
+                    return ThreatResult(
+                        level=1,
+                        reason=(f"DNS 核验：域名解析到内网/保留地址 "
+                                f"（{dns['hijack'][0]}），疑似 DNS 劫持"),
+                        category="dns", domain=host, url=url, score=40,
+                        evidence="保留地址：" + "、".join(dns["hijack"][:3]))
+
         # 可信白名单 -> 跳过情报源与启发式低置信规则
         if trusted:
-            return ThreatResult(url=url, domain=host)
+            return ThreatResult(url=url, domain=host, whitelisted=True)
 
         # 启发式规则
         if settings.ENABLE_HEURISTIC:
@@ -278,3 +313,4 @@ class ThreatDetector:
             return "quarantine", f"文件类型敏感（{ext}）且来源域名未认证，先隔离：{filename}"
 
         return "allow", ""
+

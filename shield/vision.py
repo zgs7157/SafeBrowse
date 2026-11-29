@@ -236,11 +236,12 @@ class Verdict:
 def judge(text: str = "", title: str = "", url: str = "",
           skin: float = 0.0, exempt_words=None,
           skin_threshold: float = DEFAULT_SKIN_THRESHOLD,
-          frames=None, text_len=None) -> Verdict:
+          frames=None, text_len=None, blob_doc: bool = False) -> Verdict:
     """核心判定。返回 Verdict；blocked=True 表示应当立即封杀。
 
     frames   : 页面内嵌 iframe 的地址列表（用于识别空壳跳板页）
     text_len : 主文档可见文字长度（不给则用 len(text)）
+    blob_doc : 主文档是 blob: 内存文档（v1.6.5，域名判定在这里天然失效）
     """
     ex = tuple(exempt_words) if exempt_words else DEFAULT_EXEMPT
     skin = max(0.0, min(1.0, float(skin or 0.0)))
@@ -315,7 +316,28 @@ def judge(text: str = "", title: str = "", url: str = "",
                            reason=f"画面裸露面积异常（肤色占比 {skin:.0%}）+ {what}",
                            category="visual", hits=clue[:3], skin=skin)
 
-    # 6) 空壳跳板页（v1.6.3）：主文档几乎没字，内容全由第三方 iframe 注入
+    # 6) blob: 内存文档（v1.6.5）
+    #    blob: 页面没有独立域名，纯靠内存里拼出来的 HTML 渲染，
+    #    域名库/黑名单在这里天然失效，只能靠内容和画面说话。
+    if blob_doc:
+        clue = sex or gamb or brand or strong_live
+        if clue:
+            return Verdict(
+                True,
+                reason=f"blob: 内存文档承载 {'、'.join(clue[:3])}（无域名可查，按内容封杀）",
+                category="blob", hits=clue[:3], skin=skin)
+        if skin >= skin_threshold and not scene:
+            return Verdict(
+                True,
+                reason=f"blob: 内存文档 + 画面裸露面积异常（肤色占比 {skin:.0%}）",
+                category="blob", hits=[], skin=skin)
+        if skin >= HARD_SKIN_THRESHOLD:
+            return Verdict(
+                True,
+                reason=f"blob: 内存文档 + 整屏裸露（肤色占比 {skin:.0%}）",
+                category="blob", hits=[], skin=skin)
+
+    # 7) 空壳跳板页（v1.6.3）：主文档几乎没字，内容全由第三方 iframe 注入
     if frames:
         n = len((text or "").strip()) if text_len is None else int(text_len)
         if n <= SHELL_TEXT_MAX:
