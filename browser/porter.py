@@ -303,6 +303,29 @@ def _load_i18n(ext_dir: str) -> dict:
     return {}
 
 
+def localize(text, ext_dir: str):
+    """把 manifest 里的 __MSG_xxx__ 占位符换成 _locales 里的真名。
+
+    商店扩展几乎全用 __MSG_name__ 做名称，不解析的话导进来就叫这个名字。
+    Chrome 的占位符匹配不区分大小写。
+    """
+    if not isinstance(text, str) or "__MSG_" not in text:
+        return text
+    msgs = {str(k).lower(): v for k, v in _load_i18n(ext_dir).items()}
+
+    def sub(m):
+        return msgs.get(m.group(1).lower(), m.group(0))
+
+    return re.sub(r"__MSG_([A-Za-z0-9_]+)__", sub, text)
+
+
+def display_name(man: dict, ext_dir: str, fallback: str) -> str:
+    name = localize(man.get("name") or "", ext_dir)
+    if not name or "__MSG_" in name:
+        return fallback
+    return name
+
+
 def build_content_script(ext_id: str, ext_dir: str, manifest: dict,
                          info: dict, include_css: bool = True) -> str:
     """把扩展的 content_scripts 打包成单段可注入 JS（带域名守卫 + chrome shim）"""
@@ -386,7 +409,7 @@ def list_installed() -> list:
         info = analyze(man, d)
         out.append({
             "id": ext_id,
-            "name": man.get("name") or ext_id,
+            "name": display_name(man, d, ext_id),
             "version": man.get("version") or "?",
             "dir": d,
             "verdict": info["verdict"],
@@ -414,7 +437,7 @@ def import_package(src: str) -> dict:
         shutil.rmtree(dest, ignore_errors=True)
         return {"ok": False, "error": f"解析失败：{type(e).__name__}: {e}"}
 
-    name = man.get("name") or os.path.basename(src)
+    name = display_name(man, real_root, os.path.basename(src))
     final_id = _slug(name, tmp_id)
     final_dir = os.path.join(root, final_id)
     if os.path.isdir(final_dir):

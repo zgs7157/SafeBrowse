@@ -21,6 +21,7 @@ data/live_ban.txt
 data/dns_cache.json
 data/dns_poison_ips.txt
 data/*.tmp
+data/_store/
 
 # 开发调试截图
 _shots/
@@ -43,4 +44,5 @@ _build*.log
 
 # 用户导入的扩展包（运行时数据）
 extensions/
+
 

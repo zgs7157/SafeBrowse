@@ -43,7 +43,9 @@ class ExtensionDialog(QDialog):
         note = QLabel(
             "内置扩展用 QtWebEngine 原生脚本注入实现，功能对标 Edge 商店同类扩展。\n"
             "下方「已导入的扩展包」是扩展搬运器：读取商店扩展包里的 content_scripts，"
-            "接进本项目自己的注入管道，因此不依赖那个装得上却不会执行的内核扩展系统。")
+            "接进本项目自己的注入管道，因此不依赖那个装得上却不会执行的内核扩展系统。\n"
+            "点「浏览 Edge 加载项商店」进去后，每张扩展卡片和详情页上会多一个「下载并导入」"
+            "按钮，点一下就直接取包并导入，不用手动找文件。")
         note.setWordWrap(True)
         note.setStyleSheet("color:#555;font-size:12px;")
         lay.addWidget(note)
@@ -228,7 +230,7 @@ class ExtensionDialog(QDialog):
         w = self.parent()
         if w is None or not hasattr(w, "_add_tab"):
             return
-        w._add_tab(QUrl("https://microsoftedge.microsoft.com/addons/"))
+        w._add_tab(QUrl("https://microsoftedge.microsoft.com/addons/?hl=zh-CN"))
         self.accept()
 
 

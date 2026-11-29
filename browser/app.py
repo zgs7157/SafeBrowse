@@ -4,6 +4,7 @@ SafeBrowse 浏览器主程序：多标签、导航拦截、下载检疫、心跳
 """
 import json
 import os
+import threading
 import time
 
 from PySide6.QtCore import QUrl, QTimer, Qt, Signal
@@ -17,14 +18,27 @@ from PySide6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEnginePage,
                                      QWebEngineSettings)
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
-from browser import extensions, network_status, settings, ui
-from browser.extension_dialog import ExtensionDialog
+from browser import extensions, network_status, settings, store_inject, ui
+from browser.extension_dialog import VERDICT_STYLE, ExtensionDialog
 from browser.settings_dialog import SettingsDialog
 from shield.detector import ThreatDetector, ThreatResult
 from shield import (dnsguard, feeds, gsb_sync, quarantine, rules, safebrowsing,
                     vision_guard)
 
 FORCE_FRAGMENT = "#__safebrowse_force__"
+
+# 商店注入器 → 宿主：把页面上的待办队列读空（读完即清，避免重复导入）
+# DOM 节点是主通道（跨 JS 世界共享），window 变量作兼容备用
+_STORE_DRAIN_JS = (
+    "(function(){"
+    "var out=[];"
+    "var n=document.getElementById('__sbx_store_q');"
+    "if(n){try{out=out.concat(JSON.parse(n.getAttribute('data-q')||'[]')||[]);}"
+    "catch(e){}n.setAttribute('data-q','[]');}"
+    "var q=window.__sbx_store_queue||[];"
+    "if(q.length){out=out.concat(q.splice(0,q.length));}"
+    "return JSON.stringify(out.slice(0,5));"
+    "})()")
 
 # 「流畅优先」档位注入的 CSS：压制动画、过渡、模糊（视频播放不受影响）
 PERF_SMOOTH_CSS = """
@@ -137,6 +151,7 @@ class MainWindow(QMainWindow):
     feed_status_signal = Signal(dict)
     content_status_signal = Signal(dict)
     dns_result_signal = Signal(str, dict)   # DNS 核验结果（v1.6.5）
+    store_dl_signal = Signal(str, str, str, str)  # 商店下载：id, 名称, 路径, 错误（v1.6.6）
 
     def __init__(self):
         super().__init__()
@@ -169,6 +184,8 @@ class MainWindow(QMainWindow):
         self._vision_banned = set()   # 已被内容管控封杀的域名（避免重复上报）
         self._dns_last = {}           # host -> 最近一次 DNS 核验结果（v1.6.5）
         self._vision_ignored = set()  # 受保护平台命中但已忽略的域名（避免刷日志）
+        self._store_busy = set()      # 正在下载的商店扩展 id（v1.6.6）
+        self._store_polling = False   # 队列轮询是否在飞行中，避免堆积
 
         # 网络加载状态（按标签页记录计时，用 id(view) 作键避免持有对象）
         self._net_state = {}
@@ -193,6 +210,12 @@ class MainWindow(QMainWindow):
         self._heartbeat.timeout.connect(self._write_heartbeat)
         self._heartbeat.start(2000)
         self._write_heartbeat()
+
+        # Edge 商店「下载并导入」：注入脚本把 id 丢进页面全局队列，这里定时取
+        self.store_dl_signal.connect(self._on_store_downloaded)
+        self._store_timer = QTimer(self)
+        self._store_timer.timeout.connect(self._store_poll)
+        self._store_timer.start(700)
 
         self._blocked_count = 0
         self._suspicious_count = 0
@@ -1008,8 +1031,19 @@ class MainWindow(QMainWindow):
         # 先移除本应用管理的旧脚本，避免重复或残留
         try:
             for s in list(coll.toList()):
-                if s.name().startswith(("sb-ext-", "sb-porter-")):
+                if s.name().startswith(("sb-ext-", "sb-porter-", "sb-store-")):
                     coll.remove(s)
+        except Exception:  # noqa: BLE001
+            pass
+        # Edge 商店注入器：给商店页插「下载并导入」按钮（v1.6.6）
+        try:
+            s = QWebEngineScript()
+            s.setName("sb-store-inject")
+            s.setSourceCode(store_inject.INJECT_JS)
+            s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+            s.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+            s.setRunsOnSubFrames(False)
+            coll.insert(s)
         except Exception:  # noqa: BLE001
             pass
         for ext in extensions.EXTENSIONS:
@@ -1061,6 +1095,90 @@ class MainWindow(QMainWindow):
                     view.page().runJavaScript(code)
                 except Exception:  # noqa: BLE001
                     pass
+
+    def _store_poll(self):
+        """轮询页面全局队列：商店注入器把用户点的扩展 id 存在这里"""
+        if self._store_polling:
+            return
+        view = self.current_view()
+        if view is None:
+            return
+        try:
+            url = view.url().toString()
+        except Exception:  # noqa: BLE001
+            return
+        if not store_inject.is_store_url(url):
+            return
+        self._store_polling = True
+        try:
+            view.page().runJavaScript(_STORE_DRAIN_JS, self._on_store_queue)
+        except Exception:  # noqa: BLE001
+            self._store_polling = False
+
+    def _on_store_queue(self, raw):
+        self._store_polling = False
+        if not raw:
+            return
+        try:
+            items = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(items, list):
+            return
+        for it in items[:5]:
+            if not isinstance(it, dict):
+                continue
+            ext_id = str(it.get("id") or "").strip().lower()
+            if not store_inject.valid_ext_id(ext_id):
+                continue
+            self._start_store_import(ext_id, str(it.get("name") or ""))
+
+    def _start_store_import(self, ext_id, name):
+        if ext_id in self._store_busy:
+            self.statusBar().showMessage("这个扩展正在下载，稍等一下…", 4000)
+            return
+        self._store_busy.add(ext_id)
+        label = name or ext_id
+        self.statusBar().showMessage(f"正在下载「{label}」…", 10000)
+        t = threading.Thread(target=self._store_worker, args=(ext_id, name),
+                             daemon=True)
+        t.start()
+
+    def _store_worker(self, ext_id, name):
+        """后台线程：取包，不碰界面，结果用信号送回主线程"""
+        path = os.path.join(settings.DATA_DIR, "_store", ext_id + ".crx")
+        res = store_inject.download_crx(ext_id, path)
+        self.store_dl_signal.emit(ext_id, name, res.get("path") or "",
+                                  res.get("error") or "")
+
+    def _on_store_downloaded(self, ext_id, name, path, err):
+        self._store_busy.discard(ext_id)
+        label = name or ext_id
+        if err or not path:
+            self.statusBar().showMessage(f"「{label}」下载失败", 8000)
+            QMessageBox.warning(self, "下载失败",
+                                f"没能取到「{label}」的扩展包：\n\n{err or '未知错误'}")
+            return
+        from browser import porter
+        res = porter.import_package(path)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        if not res.get("ok"):
+            self.statusBar().showMessage("导入失败", 8000)
+            QMessageBox.warning(self, "导入失败",
+                                f"扩展包已下载，但解析失败：\n\n{res.get('error') or '未知错误'}")
+            return
+        eid = res["id"]
+        if eid not in settings.ENABLED_PORTER_EXTS:
+            settings.ENABLED_PORTER_EXTS.append(eid)
+        self._apply_extensions()
+        self._persist_extensions()
+        color, vlabel = VERDICT_STYLE.get(res.get("verdict"), ("#666", res.get("verdict")))
+        self.statusBar().showMessage(
+            f"已导入并启用「{res['name']}」v{res.get('version', '?')}（{vlabel}），"
+            "刷新页面后生效", 15000)
 
     def _open_extensions(self):
         dlg = ExtensionDialog(self)

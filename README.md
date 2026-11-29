@@ -740,6 +740,70 @@ data\dns_poison_ips.txt   污染 IP 池（每行一个，封杀站点自动登�
 
 ---
 
+## 十九、Edge 商店一键下载导入（v1.6.6）
+
+以前要装商店扩展，得自己去 Edge 商店下载 `.crx`，再回到扩展库「导入扩展包…」选文件。
+现在少两步：**在商店页面直接点「下载并导入」**。
+
+### 19.1 入口
+
+扩展库 →「浏览 Edge 加载项商店」→ 进商店后：
+
+- **列表 / 搜索结果页**：每张卡片的「获取」按钮下方多一个绿色「下载并导入」；
+- **详情页**：「获取」右边多一个「下载并导入此扩展」。
+
+点一下，按钮变「已发送」，剩下的全自动：下载 `.crx` → 扩展搬运器导入 → 自动勾选启用 →
+状态栏提示「已导入并启用 xxx，刷新页面后生效」。
+
+### 19.2 注入器怎么拿到扩展 ID
+
+注入脚本（`browser/store_inject.py`）只跑在 `microsoftedge.microsoft.com/addons` 下，两条来源：
+
+- 卡片上的「获取」按钮本身带 `id="installButton-<32位扩展id>"`，直接读；
+- 详情页 URL 的第二段就是扩展 id（`/addons/detail/ublock/nffknj...`），从 `location.pathname` 正则取。
+
+商店是单页应用，翻页不刷新文档，所以用 `MutationObserver` + 1.5 秒定时兜底反复扫，
+按钮插过就打标记，不会重复插。
+
+### 19.3 页面怎么通知宿主
+
+没有走 QWebChannel。注入脚本点击时把 `{id, name}` 写进一个隐藏节点的 `data-q` 属性
+（`<div id="__sbx_store_q">`），主程序每 700ms 读一次、读完清空。
+
+用 DOM 而不用 `window` 全局变量，是因为注入脚本和 `runJavaScript` 未必在同一个 JS 世界里
+——实测在商店页用 `window.__sbx_store_queue` 读不到值（页面侧明明已经 push 了），
+换成 DOM 节点后一次通过。DOM 天然跨世界共享，这条路更稳。
+
+### 19.4 下载走的是商店自己的 CRX 通道
+
+```
+https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect
+    &x=id%3D<扩展id>%26installsource%3Dondemand%26uc
+```
+
+302 到 CDN，返回 `application/x-chrome-extension`，天生长着 `Cr24` 头。下载在后台线程跑，
+界面不卡；单包上限 80 MB；拿回来的不是扩展包（比如扩展已下架、页面返回 HTML）会明确报错。
+临时文件落在 `data\_store\`，导入完即删。
+
+### 19.5 顺带修掉的名称 bug
+
+商店扩展的 `manifest.json` 里名称基本都写成 `__MSG_extName__` 这种占位符，真名在
+`_locales/zh_CN/messages.json` 里。旧版搬运器不解析，导进来名字就叫 `__MSG_name__`，
+目录名也跟着变。现在按 Chrome 的规则（占位符大小写不敏感）解析本地化名，
+列表、目录名、提示都用真名。
+
+### 19.6 局限
+
+- 只做 Edge 商店（Chrome 商店的下载通道需要另外的接口，没做）；
+- 导入的扩展能不能用，还是搬运器那套判定说了算：纯 content script 的能整搬，
+  依赖 background service worker 的只能部分生效（UI 里会标「部分能力不可用」）；
+- 商店对非 Edge 浏览器顶部有蓝条提示「要安装加载项，你需要新版 Microsoft Edge」，
+  这条不影响本功能——我们根本不走安装，只取包。
+
+自测：`python tests\test_store_v166.py`（46 条，id 校验 / 下载各分支 / 本地化名 / 注入脚本自检）。
+
+---
+
 ## 许可证
 
 本项目以 **MIT License** 开源，全文见 [LICENSE](LICENSE)。
