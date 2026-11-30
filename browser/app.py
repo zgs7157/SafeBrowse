@@ -242,6 +242,7 @@ class MainWindow(QMainWindow):
         self._setup_feed()
         self._setup_content_db()
         self._setup_live_guard()
+        self._setup_page_watch()
 
     # ---------------- 初始化 ----------------
     def _make_profile(self):
@@ -779,6 +780,113 @@ class MainWindow(QMainWindow):
         self._vision_timer = QTimer(self)
         self._vision_timer.timeout.connect(self._vision_tick)
         self._vision_timer.start(max(1, int(settings.LIVE_GUARD_INTERVAL * 1000)))
+
+    # ---------------- 页面未响应检测（v1.6.10） ----------------
+    def _setup_page_watch(self):
+        """每 2 秒往页面里打一次「1」，连续几次没回声就当页面卡死。
+
+        页面卡死时渲染进程根本不执行 JS，回调永远不会回来——「没有回声」本身
+        就是信号，不需要页面配合返回什么内容。判定成立后交给 Agent 子进程，
+        由它去把杀软界面的「全盘扫描」点起来。
+        """
+        self._hang_miss = 0
+        self._hang_inflight = False
+        self._hang_seq = 0
+        self._hang_fired_at = 0.0
+        self._hang_timer = QTimer(self)
+        self._hang_timer.timeout.connect(self._page_ping)
+        self._hang_timer.start(2000)
+
+    def _page_ping(self):
+        if not getattr(settings, "ENABLE_AGENT_ON_HANG", True):
+            self._hang_miss = 0
+            self._hang_inflight = False
+            return
+        if self._hang_inflight:
+            self._hang_miss += 1
+            self._maybe_page_hang()
+            return
+        try:
+            view = self.current_view()
+            if view is None:
+                return
+            url = view.url().toString()
+        except Exception:  # noqa: BLE001
+            return
+        if not url or url.startswith("safe-browse://"):
+            return
+        self._hang_inflight = True
+        self._hang_seq += 1
+        seq = self._hang_seq
+        try:
+            view.page().runJavaScript("1", lambda _r, s=seq: self._on_pong(s))
+        except Exception:  # noqa: BLE001
+            self._hang_inflight = False
+
+    def _on_pong(self, seq):
+        if seq != self._hang_seq:
+            return          # 迟到的回声，当前的计时已经重置过了
+        self._hang_inflight = False
+        self._hang_miss = 0
+
+    def _maybe_page_hang(self):
+        need = max(1, int(getattr(settings, "AGENT_HANG_SECONDS", 10) / 2))
+        if self._hang_miss < need:
+            return
+        now = time.time()
+        if now - self._hang_fired_at < getattr(settings, "AGENT_COOLDOWN", 600):
+            return
+        self._hang_fired_at = now
+        self._hang_miss = 0
+        self._hang_inflight = False
+        self._hang_seq += 1
+
+        try:
+            host = self.current_view().url().host()
+        except Exception:  # noqa: BLE001
+            host = ""
+        tip = f"（{host}）" if host else ""
+        try:
+            self.statusBar().showMessage(
+                f"页面 {settings.AGENT_HANG_SECONDS} 秒无响应{tip}，"
+                f"正在拉起安全软件做全盘扫描…", 12000)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from shield import agent as agent_mod
+            agent_mod.log(f"页面 {settings.AGENT_HANG_SECONDS} 秒无响应{tip}，"
+                          f"URL={getattr(self.current_view(), 'url', lambda: '')()}")
+        except Exception:  # noqa: BLE001
+            pass
+        self._spawn_agent_scan()
+
+    def _spawn_agent_scan(self):
+        """拉起 Agent 子进程点杀软界面。独立进程，不阻塞这里。"""
+        import subprocess
+        import sys as _sys
+        try:
+            from shield import agent as agent_mod
+        except Exception:  # noqa: BLE001
+            return False
+        if getattr(_sys, "frozen", False):
+            cmd = [_sys.executable, agent_mod.AGENT_SCAN_FLAG]
+        else:
+            cmd = [_sys.executable,
+                   os.path.join(settings.PROJECT_ROOT, "main.py"),
+                   agent_mod.AGENT_SCAN_FLAG]
+        try:
+            subprocess.Popen(cmd,
+                             stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             creationflags=0x00000008)   # DETACHED_PROCESS
+            return True
+        except OSError as e:
+            try:
+                self.statusBar().showMessage(f"拉起安全软件失败：{e}", 8000)
+            except Exception:  # noqa: BLE001
+                pass
+            return False
 
     @staticmethod
     def _host_of(url_str):

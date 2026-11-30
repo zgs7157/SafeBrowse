@@ -257,16 +257,52 @@ class SettingsDialog(QDialog):
         grid.addLayout(srow, 10, 0, 1, 2)
         self._refresh_av_state()
 
+        sep2 = QLabel("")
+        sep2.setFixedHeight(1)
+        sep2.setStyleSheet("background:#e3e7eb;margin:10px 0 4px 0;")
+        grid.addWidget(sep2, 11, 0, 1, 2)
+
+        self.cb_agent_hang = QCheckBox(
+            "页面卡死时代人点杀软的全盘扫描（模拟鼠标走界面，不走命令行）")
+        self.cb_agent_hang.setChecked(
+            getattr(settings, "ENABLE_AGENT_ON_HANG", True))
+        grid.addWidget(self.cb_agent_hang, 12, 0, 1, 2)
+
+        grow = QHBoxLayout()
+        grow.addWidget(QLabel("卡死判定"))
+        self.spin_agent_hang = QSpinBox()
+        self.spin_agent_hang.setRange(5, 120)
+        self.spin_agent_hang.setSuffix(" 秒")
+        self.spin_agent_hang.setValue(
+            int(getattr(settings, "AGENT_HANG_SECONDS", 10)))
+        grow.addWidget(self.spin_agent_hang)
+        grow.addStretch(1)
+        grid.addLayout(grow, 13, 0, 1, 2)
+
+        grow2 = QHBoxLayout()
+        self.lbl_agent_state = QLabel("检测中…")
+        self.lbl_agent_state.setWordWrap(True)
+        self.lbl_agent_state.setMinimumWidth(320)
+        grow2.addWidget(self.lbl_agent_state, 1)
+        btn_agent = QPushButton("立即试一次")
+        btn_agent.clicked.connect(self._run_agent_now)
+        grow2.addWidget(btn_agent)
+        grid.addLayout(grow2, 14, 0, 1, 2)
+        self._refresh_agent_state()
+
         tip = QLabel("阈值与开关保存后立即生效；黑/白名单保存后自动热加载。\n"
                      "提示：危险拦截阈值必须高于可疑提示阈值。\n\n"
                      "熔断后自动查杀：看门狗判定浏览器被强杀或心跳超时后，会调起系统杀软\n"
                      "对整台电脑扫一遍——沙箱被突破时，落地的文件不一定只在隔离区里。\n"
                      "扫描在后台独立进程里跑，看门狗退出也不影响它；启动记录写在 logs\\avscan.log。\n\n"
                      "注意：装了第三方杀软（火绒、360 等）后 Windows Defender 会变成「未运行」，\n"
-                     "这时默认扫描调不起来，需要在上面的命令框里填该杀软自己的扫描命令。")
+                     "这时默认扫描调不起来，需要在上面的命令框里填该杀软自己的扫描命令。\n\n"
+                     "页面卡死代打：允许命令行的杀软用上面的路径；像火绒这种只认界面的，\n"
+                     "超时后会有个短命进程去唤起它、点开下拉箭头、点「全盘查杀」，全程模拟鼠标，\n"
+                     "不碰它的自保。同一个浏览器实例 10 分钟内只代打一次，记录在 logs\\agent.log。")
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#667;font-size:12px;")
-        grid.addWidget(tip, 11, 0, 1, 2)
+        grid.addWidget(tip, 15, 0, 1, 2)
         grid.setColumnStretch(1, 1)
         return w
 
@@ -279,6 +315,15 @@ class SettingsDialog(QDialog):
             warn = ("接管" in txt) or ("未运行" in txt) or ("未检测到" in txt)
         except Exception as e:  # noqa: BLE001
             txt = f"杀软检测失败：{e}"
+            warn = True
+        # 火绒这类会从安全中心注销（进程还在），只读 WMI 会漏，这里补一句路径探测结果
+        try:
+            from shield import agent as agent_mod
+            extra = agent_mod.probe_known().get("name") or ""
+        except Exception:  # noqa: BLE001
+            extra = ""
+        if extra and extra not in txt:
+            txt += f"；按安装路径另找到 {extra}"
             warn = True
         self.lbl_av_state.setText(txt)
         self.lbl_av_state.setStyleSheet(
@@ -305,6 +350,55 @@ class SettingsDialog(QDialog):
         else:
             QMessageBox.warning(self, "启动失败",
                                 res.get("error") or "未知错误")
+
+    def _refresh_agent_state(self):
+        """显示 Agent 上次代打的结果（读 logs\\agent.log 末尾）"""
+        import os
+        p = os.path.join(settings.LOG_DIR, "agent.log")
+        txt, warn = "还没有代打记录（页面没卡过，或从没触发）", False
+        try:
+            if os.path.isfile(p) and os.path.getsize(p) > 0:
+                with open(p, "r", encoding="utf-8", errors="replace") as f:
+                    lines = [ln.strip() for ln in f if ln.strip()]
+                last = ""
+                for ln in reversed(lines):
+                    if "结果：" in ln:
+                        last = ln
+                        break
+                last = last or (lines[-1] if lines else "")
+                if last:
+                    txt = last.split("] ", 1)[-1].replace("结果：", "", 1)
+                    warn = "'ok': False" in last or "失败" in last
+        except OSError as e:
+            txt, warn = f"读取记录失败：{e}", True
+        self.lbl_agent_state.setText(f"上次代打：{txt}")
+        self.lbl_agent_state.setStyleSheet(
+            "color:#c2703a;font-size:12px;" if warn
+            else "color:#2e9e63;font-size:12px;")
+
+    def _run_agent_now(self):
+        """不卡也手动跑一次代打，用来验证界面路线通不通"""
+        import os
+        import subprocess
+        import sys
+        try:
+            if getattr(sys, "frozen", False):
+                cmd = [sys.executable, "--agent-scan"]
+            else:
+                cmd = [sys.executable,
+                       os.path.join(os.path.dirname(os.path.dirname(
+                           os.path.abspath(__file__))), "main.py"),
+                       "--agent-scan"]
+            subprocess.Popen(cmd, creationflags=0x00000008,
+                             close_fds=True)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "启动失败", f"代打进程起不来：{e}")
+            return
+        QMessageBox.information(
+            self, "已开始",
+            "代打进程已经跑了，会在十几秒内唤起杀软并点开全盘查杀。\n\n"
+            "印证方式：看杀软自己的窗口；记录写在 logs\\agent.log。\n"
+            "注意这是真扫描，验证完记得在杀软界面点停止。")
 
     # ---- 通用页：启动页 / 搜索引擎 / 下载目录 ----
     def _build_general_tab(self):
@@ -830,6 +924,10 @@ class SettingsDialog(QDialog):
         settings.AV_SCAN_TYPE = self.combo_av_type.currentData() or "full"
         settings.AV_SCAN_CMD = self.edit_av_cmd.text().strip()
 
+        # ---- 页面卡死代打 ----
+        settings.ENABLE_AGENT_ON_HANG = self.cb_agent_hang.isChecked()
+        settings.AGENT_HANG_SECONDS = int(self.spin_agent_hang.value())
+
         # 持久化
         try:
             os.makedirs(settings.DATA_DIR, exist_ok=True)
@@ -868,6 +966,8 @@ class SettingsDialog(QDialog):
                     "enable_av_scan": settings.ENABLE_AV_SCAN_ON_EMERGENCY,
                     "av_scan_type": settings.AV_SCAN_TYPE,
                     "av_scan_cmd": settings.AV_SCAN_CMD,
+                    "enable_agent_on_hang": settings.ENABLE_AGENT_ON_HANG,
+                    "agent_hang_seconds": settings.AGENT_HANG_SECONDS,
                 }, f, ensure_ascii=False, indent=2)
         except OSError as e:
             QMessageBox.critical(self, "保存失败",

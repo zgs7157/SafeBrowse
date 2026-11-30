@@ -181,6 +181,8 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--project", default=None)
+    parser.add_argument("--agent-scan", action="store_true")
+    parser.add_argument("--av", default="")
     args, _ = parser.parse_known_args()
     if args.watchdog:
         run_watchdog(args.project or settings.PROJECT_ROOT)
@@ -189,6 +191,10 @@ def main():
         return run_vision_guard(args.port, args.project or settings.PROJECT_ROOT)
     if args.selftest:
         return run_selftest(args.project or settings.PROJECT_ROOT)
+    if args.agent_scan:
+        # 页面卡死后由主进程调起：替人点杀软的全盘扫描。这里不碰 Qt。
+        from shield.agent import run_cli
+        return run_cli(sys.argv)
 
     _ensure_watchdog()
 

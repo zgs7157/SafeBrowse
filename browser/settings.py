@@ -69,6 +69,14 @@ AV_SCAN_TYPE = "full"     # full=全盘扫描 / quick=快速扫描
 # 例：avp.com start scan  /  savcmd.exe /S
 AV_SCAN_CMD = ""
 
+# ---------- 页面卡死后自动点杀软扫描（v1.6.10） ----------
+# 页面连续 N 秒完全没有响应，就调 Agent 子进程把杀软界面点开、点「全盘扫描」。
+# 这一条是给「命令行走不通」的杀软准备的：火绒这类不开放非交互扫描入口，
+# 只能像人一样点界面。有内置剧本的杀软才会真的点下去，其它只把主界面打开。
+ENABLE_AGENT_ON_HANG = True
+AGENT_HANG_SECONDS = 10          # 连续多少秒没响应算卡死
+AGENT_COOLDOWN = 600             # 触发一次后多久内不重复触发（秒）
+
 # ---------- 危险文件扩展名（下载检疫用） ----------
 EXECUTABLE_EXTS = {
     ".exe", ".scr", ".bat", ".cmd", ".com", ".pif",
@@ -255,6 +263,9 @@ def _load_user_config():
         "enable_av_scan": "ENABLE_AV_SCAN_ON_EMERGENCY",
         "av_scan_type": "AV_SCAN_TYPE",
         "av_scan_cmd": "AV_SCAN_CMD",
+        "enable_agent_on_hang": "ENABLE_AGENT_ON_HANG",
+        "agent_hang_seconds": "AGENT_HANG_SECONDS",
+        "agent_cooldown": "AGENT_COOLDOWN",
     }
     for key, attr in mapping.items():
         if key in cfg and isinstance(cfg[key], type(globals().get(attr))):
