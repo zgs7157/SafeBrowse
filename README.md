@@ -894,6 +894,79 @@ wangyiyi.wang  # 内容管控封杀 批量图库站
 
 ---
 
+## 二十一、熔断后自动全盘查杀（v1.6.8）
+
+看门狗判定浏览器异常（心跳超时 / 进程被强杀）后执行应急熔断，之前只做四件事：
+封锁隔离区、杀进程树、清缓存、写事件记录。问题是**隔离区之外的东西它管不着**——
+沙箱一旦被突破，落地到 `C:\Users\...\AppData`、`Temp`、启动项的样本都不在
+隔离区里，封了个寂寞。
+
+v1.6.8 在熔断最后加一步：调起系统里的杀毒软件，把**整台电脑**扫一遍。
+
+### 21.1 走哪条通道
+
+默认用 Windows Defender，命令固定、不用配置：
+
+```
+MpCmdRun.exe -Scan -ScanType 2     # 全盘
+MpCmdRun.exe -Scan -ScanType 1     # 快速
+```
+
+`MpCmdRun.exe` 优先从 `C:\ProgramData\Microsoft\Windows Defender\Platform\<版本>\`
+里按版本倒序找——新版 Defender 的引擎在这下面滚动更新，`Program Files\Windows
+Defender\` 里那个经常是个旧桩。
+
+找不到 Defender 或想用第三方杀软，在设置里填**自定义命令**，`{scan_type}` 会被
+替换成 `full` 或 `quick`：
+
+```
+avp.com start scan          # 卡巴斯基
+"E:\AV\tool.exe" --mode {scan_type} --deep
+```
+
+### 21.2 为什么要脱钩启动
+
+熔断流程跑完看门狗就退出了。如果扫描是普通子进程，会跟着一起被带走。
+所以用 `DETACHED_PROCESS`（0x8）拉起，脱离控制台和父进程，看门狗死它的，
+扫描照跑。
+
+### 21.3 起不来的兜底
+
+标准用户在部分机器上拉不起 Defender 扫描，`MpCmdRun` 会当场带错误码退出。
+启动后等 2.5 秒 `poll()` 一次：已经死了且返回码非 0，就换 `Start-MpScan
+-ScanType FullScan` 再试。两种都失败会写明确日志——**这时候通常意味着需要
+管理员权限**，`logs\avscan.log` 里能看到原话。
+
+### 21.4 设置在哪
+
+「⚙设置 → 防护参数」页底部：
+
+- **熔断后自动让杀软全盘扫描**（开关，默认开）
+- **扫描类型**：全盘 / 快速
+- **自定义命令**：留空走 Defender
+- 一行状态：显示探测到几个杀软（走 WMI `root\SecurityCenter2`）
+- **立即全盘扫描** 按钮：手动验证配置是否可用，不用等熔断
+
+设置持久化到 `data\config.json` 的 `enable_av_scan` / `av_scan_type` / `av_scan_cmd`。
+
+### 21.5 代价
+
+全盘扫描会长时间吃 CPU 和磁盘，一两个小时是常态，期间机器会明显变卡。
+这是"宁可慢也要查干净"的取舍。不想承担就关掉开关，或者把类型改成快速扫描。
+
+启动记录在 `logs\avscan.log`，每次熔断会留一条带命令和 PID 的记录。
+
+### 21.6 自测
+
+`python tests\test_avscan_v168.py`（32 条：Defender 定位 / 命令构造 / 自定义
+命令与 Windows 路径反斜杠 / 进程脱钩 / 失败分支 / 开关接线 / WMI 枚举）。
+
+真机 e2e：`_shots\e2e_avscan.py` 起一个真看门狗，写入死 pid 心跳，20 秒宽限期
+后熔断，实测 `logs\watchdog.log` 出现「自动查杀已拉起：自定义命令，PID=26140」
+且标记文件被写入。为避免真跑全盘扫描，e2e 把命令换成了写标记文件的 `cmd`。
+
+---
+
 ## 许可证
 
 本项目以 **MIT License** 开源，全文见 [LICENSE](LICENSE)。

@@ -218,13 +218,83 @@ class SettingsDialog(QDialog):
         self.cb_blkexe.setChecked(settings.BLOCK_EXECUTABLE_DOWNLOAD)
         grid.addWidget(self.cb_blkexe, 5, 0, 1, 2)
 
+        # —— 熔断后自动全盘查杀（v1.6.8） ——
+        sep = QLabel("")
+        sep.setFixedHeight(1)
+        sep.setStyleSheet("background:#e3e7eb;margin:10px 0 4px 0;")
+        grid.addWidget(sep, 6, 0, 1, 2)
+
+        self.cb_av_scan = QCheckBox(
+            "熔断后自动让杀软全盘扫描（浏览器异常终止时触发）")
+        self.cb_av_scan.setChecked(
+            getattr(settings, "ENABLE_AV_SCAN_ON_EMERGENCY", True))
+        grid.addWidget(self.cb_av_scan, 7, 0, 1, 2)
+
+        arow = QHBoxLayout()
+        arow.addWidget(QLabel("扫描类型"))
+        self.combo_av_type = QComboBox()
+        self.combo_av_type.addItem("全盘扫描（慢，覆盖整机）", "full")
+        self.combo_av_type.addItem("快速扫描（只扫常见感染位置）", "quick")
+        ai = self.combo_av_type.findData(getattr(settings, "AV_SCAN_TYPE", "full"))
+        self.combo_av_type.setCurrentIndex(max(0, ai))
+        arow.addWidget(self.combo_av_type, 1)
+        grid.addLayout(arow, 8, 0, 1, 2)
+
+        self.edit_av_cmd = QLineEdit(getattr(settings, "AV_SCAN_CMD", ""))
+        self.edit_av_cmd.setPlaceholderText(
+            "留空走 Windows Defender；第三方杀软填命令行，{scan_type} 会被替换")
+        grid.addWidget(self.edit_av_cmd, 9, 0, 1, 2)
+
+        srow = QHBoxLayout()
+        self.lbl_av_state = QLabel("检测中…")
+        self.lbl_av_state.setStyleSheet("color:#2e9e63;font-size:12px;")
+        srow.addWidget(self.lbl_av_state, 1)
+        btn_scan = QPushButton("立即全盘扫描")
+        btn_scan.clicked.connect(self._scan_now)
+        srow.addWidget(btn_scan)
+        grid.addLayout(srow, 10, 0, 1, 2)
+        self._refresh_av_state()
+
         tip = QLabel("阈值与开关保存后立即生效；黑/白名单保存后自动热加载。\n"
-                     "提示：危险拦截阈值必须高于可疑提示阈值。")
+                     "提示：危险拦截阈值必须高于可疑提示阈值。\n\n"
+                     "熔断后自动查杀：看门狗判定浏览器被强杀或心跳超时后，会调起系统杀软\n"
+                     "对整台电脑扫一遍——沙箱被突破时，落地的文件不一定只在隔离区里。\n"
+                     "扫描在后台独立进程里跑，看门狗退出也不影响它；启动记录写在 logs\\avscan.log。")
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#667;font-size:12px;")
-        grid.addWidget(tip, 6, 0, 1, 2)
+        grid.addWidget(tip, 11, 0, 1, 2)
         grid.setColumnStretch(1, 1)
         return w
+
+    def _refresh_av_state(self):
+        """刷新「检测到哪些杀软」的一行状态"""
+        try:
+            from shield import avscan
+            txt = avscan.status_hint()
+        except Exception as e:  # noqa: BLE001
+            txt = f"杀软检测失败：{e}"
+        self.lbl_av_state.setText(txt)
+
+    def _scan_now(self):
+        """手动立刻扫一次（用来验证配置是否可用）"""
+        try:
+            from shield import avscan
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "不可用", f"查杀模块加载失败：{e}")
+            return
+        stype = self.combo_av_type.currentData() or "full"
+        res = avscan.start(stype, self.edit_av_cmd.text().strip())
+        if res.get("ok"):
+            QMessageBox.information(
+                self, "已启动",
+                f"{res['product']} 已在后台开始"
+                f"{'全盘' if stype == 'full' else '快速'}扫描。\n\n"
+                f"命令：{res['cmd']}\n"
+                f"进程 PID：{res['pid']}\n\n"
+                "进度请看杀软自己的界面或系统托盘；启动记录在 logs\\avscan.log。")
+        else:
+            QMessageBox.warning(self, "启动失败",
+                                res.get("error") or "未知错误")
 
     # ---- 通用页：启动页 / 搜索引擎 / 下载目录 ----
     def _build_general_tab(self):
@@ -745,6 +815,11 @@ class SettingsDialog(QDialog):
         settings.LIVE_SKIN_THRESHOLD = self.spin_live_skin.value() / 100.0
         settings.LIVE_EXEMPT_WORDS = exempt_words
 
+        # ---- 熔断后自动查杀 ----
+        settings.ENABLE_AV_SCAN_ON_EMERGENCY = self.cb_av_scan.isChecked()
+        settings.AV_SCAN_TYPE = self.combo_av_type.currentData() or "full"
+        settings.AV_SCAN_CMD = self.edit_av_cmd.text().strip()
+
         # 持久化
         try:
             os.makedirs(settings.DATA_DIR, exist_ok=True)
@@ -780,6 +855,9 @@ class SettingsDialog(QDialog):
                     "content_db_interval_hours": settings.CONTENT_DB_INTERVAL_HOURS,
                     "enable_zero_trust": settings.ENABLE_ZERO_TRUST,
                     "enable_dns_guard": settings.ENABLE_DNS_GUARD,
+                    "enable_av_scan": settings.ENABLE_AV_SCAN_ON_EMERGENCY,
+                    "av_scan_type": settings.AV_SCAN_TYPE,
+                    "av_scan_cmd": settings.AV_SCAN_CMD,
                 }, f, ensure_ascii=False, indent=2)
         except OSError as e:
             QMessageBox.critical(self, "保存失败",

@@ -169,8 +169,34 @@ def cleanup_schtask():
         pass
 
 
+def trigger_av_scan():
+    """熔断最后一步：调起系统里的杀毒软件把整台电脑扫一遍（v1.6.8）
+
+    浏览器沙箱被突破时，落地的文件不一定都在隔离区里，所以扫全盘而不是只扫
+    下载目录。扫描用 DETACHED_PROCESS 拉起，看门狗随后退出也不影响它继续跑。
+    """
+    if not getattr(settings, "ENABLE_AV_SCAN_ON_EMERGENCY", True):
+        wlog("自动查杀：设置里已关闭，跳过")
+        return None
+    try:
+        from shield import avscan
+    except Exception as e:  # noqa: BLE001
+        wlog(f"自动查杀：模块加载失败 {e!r}")
+        return None
+    stype = getattr(settings, "AV_SCAN_TYPE", "full")
+    custom = getattr(settings, "AV_SCAN_CMD", "")
+    res = avscan.start(stype, custom)
+    if res.get("ok"):
+        wlog(f"自动查杀已拉起：{res['product']}，PID={res['pid']}，"
+             f"类型={stype}，命令={res['cmd']}")
+    else:
+        wlog(f"自动查杀启动失败：{res.get('error')}")
+    return res
+
+
 def emergency():
-    """应急熔断：封锁隔离区文件 + 终止浏览器 + 清缓存 + 记录（任一步失败不阻断后续）"""
+    """应急熔断：封锁隔离区文件 + 终止浏览器 + 清缓存 + 记录 + 全盘查杀
+    （任一步失败不阻断后续）"""
     wlog("== 触发应急响应 ==")
     blocked = []
     try:
@@ -193,6 +219,10 @@ def emergency():
         wlog(f"事件记录已写入: {incident}")
     except Exception as e:  # noqa: BLE001
         wlog(f"write_incident 异常: {e!r}")
+    try:
+        trigger_av_scan()
+    except Exception as e:  # noqa: BLE001
+        wlog(f"trigger_av_scan 异常: {e!r}")
 
 
 def main():

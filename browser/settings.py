@@ -57,6 +57,18 @@ SENSITIVITY = 1
 # 看门狗心跳超时(秒)，超过视为浏览器异常
 WATCHDOG_TIMEOUT = 15
 
+# ---------- 熔断后自动全盘查杀（v1.6.8） ----------
+# 看门狗判定浏览器异常（崩溃 / 被强杀 / 心跳超时）并执行应急熔断后，
+# 是否顺手调起系统里的杀毒软件把整台电脑扫一遍。
+# 浏览器沙箱一旦被突破，落地的文件不会只待在隔离区里，扫全盘比只封隔离区稳妥。
+# 默认开启；关闭后熔断只做封锁 + 清理，不碰杀软。
+ENABLE_AV_SCAN_ON_EMERGENCY = True
+AV_SCAN_TYPE = "full"     # full=全盘扫描 / quick=快速扫描
+# 自定义扫描命令模板，留空则走 Windows Defender（MpCmdRun.exe）。
+# 第三方杀软可填自己的命令行，{scan_type} 会被替换成 full 或 quick。
+# 例：avp.com start scan  /  savcmd.exe /S
+AV_SCAN_CMD = ""
+
 # ---------- 危险文件扩展名（下载检疫用） ----------
 EXECUTABLE_EXTS = {
     ".exe", ".scr", ".bat", ".cmd", ".com", ".pif",
@@ -240,6 +252,9 @@ def _load_user_config():
         "live_guard_interval": "LIVE_GUARD_INTERVAL",
         "live_skin_threshold": "LIVE_SKIN_THRESHOLD",
         "live_exempt_words": "LIVE_EXEMPT_WORDS",
+        "enable_av_scan": "ENABLE_AV_SCAN_ON_EMERGENCY",
+        "av_scan_type": "AV_SCAN_TYPE",
+        "av_scan_cmd": "AV_SCAN_CMD",
     }
     for key, attr in mapping.items():
         if key in cfg and isinstance(cfg[key], type(globals().get(attr))):
