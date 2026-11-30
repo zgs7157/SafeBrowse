@@ -248,6 +248,8 @@ class SettingsDialog(QDialog):
         srow = QHBoxLayout()
         self.lbl_av_state = QLabel("检测中…")
         self.lbl_av_state.setStyleSheet("color:#2e9e63;font-size:12px;")
+        self.lbl_av_state.setWordWrap(True)
+        self.lbl_av_state.setMinimumWidth(320)
         srow.addWidget(self.lbl_av_state, 1)
         btn_scan = QPushButton("立即全盘扫描")
         btn_scan.clicked.connect(self._scan_now)
@@ -259,7 +261,9 @@ class SettingsDialog(QDialog):
                      "提示：危险拦截阈值必须高于可疑提示阈值。\n\n"
                      "熔断后自动查杀：看门狗判定浏览器被强杀或心跳超时后，会调起系统杀软\n"
                      "对整台电脑扫一遍——沙箱被突破时，落地的文件不一定只在隔离区里。\n"
-                     "扫描在后台独立进程里跑，看门狗退出也不影响它；启动记录写在 logs\\avscan.log。")
+                     "扫描在后台独立进程里跑，看门狗退出也不影响它；启动记录写在 logs\\avscan.log。\n\n"
+                     "注意：装了第三方杀软（火绒、360 等）后 Windows Defender 会变成「未运行」，\n"
+                     "这时默认扫描调不起来，需要在上面的命令框里填该杀软自己的扫描命令。")
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#667;font-size:12px;")
         grid.addWidget(tip, 11, 0, 1, 2)
@@ -268,12 +272,18 @@ class SettingsDialog(QDialog):
 
     def _refresh_av_state(self):
         """刷新「检测到哪些杀软」的一行状态"""
+        warn = False
         try:
             from shield import avscan
             txt = avscan.status_hint()
+            warn = ("接管" in txt) or ("未运行" in txt) or ("未检测到" in txt)
         except Exception as e:  # noqa: BLE001
             txt = f"杀软检测失败：{e}"
+            warn = True
         self.lbl_av_state.setText(txt)
+        self.lbl_av_state.setStyleSheet(
+            "color:#c2703a;font-size:12px;" if warn
+            else "color:#2e9e63;font-size:12px;")
 
     def _scan_now(self):
         """手动立刻扫一次（用来验证配置是否可用）"""

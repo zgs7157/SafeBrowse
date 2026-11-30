@@ -76,13 +76,38 @@ def defender_exe() -> str:
     return hits[0] if hits else ""
 
 
+def _decode_out(raw: bytes) -> str:
+    """解码 powershell.exe 的输出。
+
+    powershell.exe（5.1）默认按系统 ANSI 代码页写管道，中文杀软名（火绒、
+    360 之类）到了这边就是乱码。脚本里已经要求它改用 UTF-8，但个别系统上
+    这句不生效，所以这里再按本地代码页兜一层。
+    """
+    if not raw:
+        return ""
+    try:
+        text = raw.decode("utf-8")
+        if "\ufffd" not in text:
+            return text.strip()
+    except UnicodeDecodeError:
+        pass
+    for enc in ("mbcs", "gbk", "cp936"):
+        try:
+            return raw.decode(enc).strip()
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", "replace").strip()
+
+
 def list_products() -> list:
     """枚举已注册到安全中心的杀软（第三方 + Defender）。
 
     走 WMI 的 root\\SecurityCenter2，这是 Windows 官方登记杀软的地方。
     服务器版系统没有这个命名空间，此时返回空列表，不影响 Defender 直连。
     """
-    ps = ("try { Get-CimInstance -Namespace root/SecurityCenter2 "
+    ps = ("try { [Console]::OutputEncoding = "
+          "[System.Text.Encoding]::UTF8 } catch {}; "
+          "try { Get-CimInstance -Namespace root/SecurityCenter2 "
           "-ClassName AntiVirusProduct | "
           "Select-Object displayName,productState,pathToSignedProductExe | "
           "ConvertTo-Json -Compress } catch { '' }")
@@ -93,7 +118,7 @@ def list_products() -> list:
                            creationflags=CREATE_NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
         return []
-    raw = (r.stdout or b"").decode("utf-8", "ignore").strip()
+    raw = _decode_out(r.stdout or b"")
     if not raw:
         return []
     try:
@@ -116,13 +141,54 @@ def list_products() -> list:
             "name": it.get("displayName") or "",
             "path": it.get("pathToSignedProductExe") or "",
             "state": state,
-            # productState 是 0x00AABBCC 结构，中间字节 0x01 表示整体启用
-            "enabled": ((state >> 8) & 0xFF) == 0x01,
+            # productState 是 0x00AABBCC 结构，中间字节是产品状态。
+            # Defender 填 0x01（SECURITY_PRODUCT_STATE_ON），火绒这类第三方
+            # 填 0x10，两种都按启用算。
+            "enabled": ((state >> 8) & 0xFF) in (0x01, 0x10, 0x11),
         })
     return out
 
 
 # ---------------- 扫起来 ----------------
+
+_STATUS_CACHE = {"t": 0.0, "value": None}
+
+
+def defender_running() -> dict:
+    """查 Windows Defender 是不是真在跑。
+
+    装了第三方杀软（火绒、360、卡巴之类）之后，Defender 会被接管进入
+    `AMRunningMode = Not running`。这时 MpCmdRun.exe 还在磁盘上，看着能被
+    defender_exe() 找到，但一调就返回错误码——只看文件存不存在会误判成可用。
+    """
+    now = time.time()
+    if _STATUS_CACHE["value"] is not None and now - _STATUS_CACHE["t"] < 30:
+        return _STATUS_CACHE["value"]
+    val = {"running": False, "mode": "", "error": ""}
+    ps = ("try { [Console]::OutputEncoding = "
+          "[System.Text.Encoding]::UTF8 } catch {}; "
+          "try { (Get-MpComputerStatus).AMRunningMode } catch { '' }")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive",
+                            "-Command", ps],
+                           capture_output=True, timeout=20,
+                           creationflags=CREATE_NO_WINDOW)
+        mode = _decode_out(r.stdout or b"")
+        val["mode"] = mode
+        val["running"] = bool(mode) and mode.strip().lower() != "not running"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        val["error"] = str(e)
+    _STATUS_CACHE["t"] = now
+    _STATUS_CACHE["value"] = val
+    return val
+
+
+def _third_party(prods=None) -> list:
+    """从安全中心登记列表里挑出非 Defender 的杀软名"""
+    prods = list_products() if prods is None else prods
+    return [p["name"] for p in prods
+            if p["name"] and "defender" not in p["name"].lower()]
+
 
 def _split_cmd(text: str) -> list:
     """按 Windows 习惯切分命令行。
@@ -158,6 +224,12 @@ def _build_command(scan_type: str, custom_cmd: str):
     exe = defender_exe()
     if not exe:
         return None, "", "未找到 Windows Defender（MpCmdRun.exe）"
+    st = defender_running()
+    if not st["running"]:
+        third = _third_party()
+        who = f"（系统里实际在用的是{third[0]}）" if third else ""
+        return None, "", (f"Windows Defender 未运行{who}，自动扫描拉不起来；"
+                          f"请在下面填自定义扫描命令")
     stype = "2" if scan_type == "full" else "1"
     return [exe, "-Scan", "-ScanType", stype], "Windows Defender", ""
 
@@ -229,10 +301,18 @@ def start(scan_type: str = "full", custom_cmd: str = "") -> dict:
 def status_hint() -> str:
     """给界面用的一句话现状说明。"""
     prods = list_products()
-    exe = defender_exe()
+    third = _third_party(prods)
+    running = defender_running()["running"]
     if prods:
+        if third and not running:
+            names = "、".join(
+                f"{p['name']}（未运行）" if "defender" in p["name"].lower()
+                else p["name"] for p in prods if p["name"])
+            return f"检测到 {len(prods)} 个杀软：{names}"
         names = "、".join(p["name"] for p in prods if p["name"]) or "（未命名）"
         return f"检测到 {len(prods)} 个杀软：{names}"
-    if exe:
+    if defender_exe() and running:
         return "未在安全中心登记杀软，但可用 Windows Defender 直接扫描"
-    return "未检测到可调用的杀软，请在设置里填写自定义扫描命令"
+    if defender_exe():
+        return "Defender 未运行，请在下面填写自定义扫描命令"
+    return "未检测到可调用的杀软，请在下面填写自定义扫描命令"

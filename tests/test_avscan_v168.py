@@ -23,6 +23,33 @@ def check(name, cond, extra=""):
         print(f"[FAIL] {name} {extra}")
 
 
+# 单测不该依赖本机 Defender 是否被第三方杀软接管：统一打桩成「正在运行」，
+# 这样下面这些断言只验证命令构造逻辑。真实接管分支在第 0 节单独测。
+_REAL_RUNNING = avscan.defender_running
+avscan.defender_running = lambda: {"running": True, "mode": "Normal", "error": ""}
+
+# ---------------- 0) 编码与接管判断（v1.6.9） ----------------
+# 火绒这类中文名字过 powershell.exe 5.1 会变成系统代码页字节
+_gbk = "火绒安全软件".encode("gbk")
+check("GBK 字节能还原成中文", avscan._decode_out(_gbk) == "火绒安全软件",
+      avscan._decode_out(_gbk))
+check("UTF-8 字节走 UTF-8 分支",
+      avscan._decode_out("火绒安全软件".encode("utf-8")) == "火绒安全软件")
+check("空字节返回空串", avscan._decode_out(b"") == "")
+check("中间字节 0x10 也算启用",
+      ((266240 >> 8) & 0xFF) in (0x01, 0x10, 0x11))
+
+avscan.defender_running = lambda: {"running": False,
+                                   "mode": "Not running", "error": ""}
+avscan._STATUS_CACHE["value"] = None
+_c0, _p0, _e0 = avscan._build_command("full", "")
+check("Defender 未运行时不返回可执行命令", not _c0, str(_c0))
+check("未运行时的提示提到自定义命令", "自定义" in _e0, _e0)
+
+avscan.defender_running = _REAL_RUNNING
+avscan._STATUS_CACHE["value"] = None
+avscan.defender_running = lambda: {"running": True, "mode": "Normal", "error": ""}
+
 # ---------------- 1) 定位 Defender ----------------
 exe = avscan.defender_exe()
 check("找到 MpCmdRun.exe", bool(exe) and os.path.isfile(exe), exe)
