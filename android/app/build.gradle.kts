@@ -35,6 +35,10 @@ android {
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")
+                // 显式打开 v1(JAR) 签名：AGP 在 minSdk>=24 时默认只留 v2，
+                // 这里补上 v1，方便老工具/加固检测逐层验签，v2 也保留。
+                enableV1Signing = true
+                enableV2Signing = true
             }
         }
     }
