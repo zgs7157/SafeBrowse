@@ -30,6 +30,7 @@ GSB_HITS_FILE  = os.path.join(DATA_DIR, "gsb_hits.txt")     # Google Safe Browsi
 FEED_HITS_FILE = os.path.join(DATA_DIR, "feed_hits.txt")    # 免费情报源（钓鱼/恶意域名台账）快照
 ADULT_HITS_FILE = os.path.join(DATA_DIR, "adult_hits.txt")  # 色情站点域名库（整表，约 49 万条）
 GAMBLE_HITS_FILE = os.path.join(DATA_DIR, "gamble_hits.txt")  # 赌博站点域名库（随包内置）
+BAD_HASH_FILE  = os.path.join(DATA_DIR, "bad_hashes.txt")   # 恶意文件指纹库（sha256，v1.6.11）
 DNS_CACHE_FILE = os.path.join(DATA_DIR, "dns_cache.json")     # 域名 -> IP 解析缓存（v1.6.5）
 DNS_POISON_FILE = os.path.join(DATA_DIR, "dns_poison_ips.txt")  # 已封杀站点用过的 IP（污染池，v1.6.5）
 
@@ -44,6 +45,10 @@ INCIDENT_DIR   = os.path.join(LOG_DIR, "incidents")         # 威胁事件记录
 ENABLE_BLOCKLIST   = True    # 黑名单拦截
 ENABLE_HEURISTIC   = True    # 启发式规则
 ENABLE_DOWNLOAD_SHIELD = True  # 下载检疫
+# 下载来源闸门（v1.6.11）：下载请求先拿来源 URL 过一遍域名情报
+# （黑名单 / GSB / 情报源 / 色情 / 赌博 / 永久封杀 / DNS 换皮），
+# 来源站本身是危险的，那么从它下载的任何文件都不放行 —— 哪怕只是个 .txt。
+ENABLE_DOWNLOAD_SOURCE_GATE = True
 ALLOW_FORCE_VISIT   = True   # 警告页允许"仍然访问"（风险自担，供测试/研究用）
 BLOCK_EXECUTABLE_DOWNLOAD = True  # 默认阻止可执行文件直接落盘
 
@@ -235,6 +240,7 @@ def _load_user_config():
         "enable_heuristic": "ENABLE_HEURISTIC",
         "enable_download_shield": "ENABLE_DOWNLOAD_SHIELD",
         "block_executable_download": "BLOCK_EXECUTABLE_DOWNLOAD",
+        "enable_download_source_gate": "ENABLE_DOWNLOAD_SOURCE_GATE",
         "start_page_mode": "START_PAGE_MODE",
         "start_page_url": "START_PAGE_URL",
         "search_url": "SEARCH_URL",

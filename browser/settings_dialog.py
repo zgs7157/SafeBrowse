@@ -216,7 +216,21 @@ class SettingsDialog(QDialog):
 
         self.cb_blkexe = QCheckBox("默认阻止可执行/脚本文件下载")
         self.cb_blkexe.setChecked(settings.BLOCK_EXECUTABLE_DOWNLOAD)
-        grid.addWidget(self.cb_blkexe, 5, 0, 1, 2)
+
+        # 下载来源闸门（v1.6.11）：站本身有问题，它下发的文件一个都别放
+        self.cb_dlsrc = QCheckBox(
+            "连下载来源站点一起判定（黑名单/色情/赌博站下发的文件一律拦）")
+        self.cb_dlsrc.setChecked(
+            getattr(settings, "ENABLE_DOWNLOAD_SOURCE_GATE", True))
+
+        dl_box = QVBoxLayout()
+        dl_box.setContentsMargins(0, 0, 0, 0)
+        dl_box.setSpacing(4)
+        dl_box.addWidget(self.cb_blkexe)
+        dl_box.addWidget(self.cb_dlsrc)
+        dl_wrap = QWidget()
+        dl_wrap.setLayout(dl_box)
+        grid.addWidget(dl_wrap, 5, 0, 1, 2)
 
         # —— 熔断后自动全盘查杀（v1.6.8） ——
         sep = QLabel("")
@@ -856,6 +870,7 @@ class SettingsDialog(QDialog):
         settings.ENABLE_HEURISTIC = self.cb_heuristic.isChecked()
         settings.ENABLE_DOWNLOAD_SHIELD = self.cb_dlshield.isChecked()
         settings.BLOCK_EXECUTABLE_DOWNLOAD = self.cb_blkexe.isChecked()
+        settings.ENABLE_DOWNLOAD_SOURCE_GATE = self.cb_dlsrc.isChecked()
 
         # ---- 通用设置：启动页 / 搜索引擎 / 下载目录 ----
         import os
@@ -939,6 +954,8 @@ class SettingsDialog(QDialog):
                     "enable_heuristic": settings.ENABLE_HEURISTIC,
                     "enable_download_shield": settings.ENABLE_DOWNLOAD_SHIELD,
                     "block_executable_download": settings.BLOCK_EXECUTABLE_DOWNLOAD,
+                    "enable_download_source_gate":
+                        settings.ENABLE_DOWNLOAD_SOURCE_GATE,
                     "start_page_mode": settings.START_PAGE_MODE,
                     "start_page_url": settings.START_PAGE_URL,
                     "search_url": settings.SEARCH_URL,

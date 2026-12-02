@@ -291,26 +291,110 @@ class ThreatDetector:
         return ThreatResult(url=url, domain=host)
 
     # ---------- 下载判定 ----------
+    # 文件名伪装用到的常量（v1.6.11）
+    RLO_CHARS = ("\u202e", "\u202d", "\u2066", "\u2067", "\u2068", "\u2069")
+    DOC_EXTS = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+                ".txt", ".rtf", ".csv", ".jpg", ".jpeg", ".png", ".gif", ".bmp",
+                ".webp", ".svg", ".mp3", ".mp4", ".avi", ".mkv", ".zip", ".rar",
+                ".7z", ".ts", ".apk", ".iso", ".img"}
+
+    @classmethod
+    def inspect_filename(cls, filename: str):
+        """只看文件名本身有没有骗人。返回 (risk, reason)
+        risk: "high" 直接拦 / "mid" 隔离核验 / "" 正常
+
+        为什么单独看名字：扩展名判定靠的是最后一个点，而诱导下载靠的正是
+        「最后一个点后面看起来人畜无害」—— RLO 反转、双扩展名、尾部空格，
+        三种手法都能让 report.pdf 落地成 report.pdf.exe。
+        """
+        name = os.path.basename(filename or "")
+        if not name:
+            return "", ""
+
+        # 1) 双向文本控制字符（RLO）：exe.pdf 会被浏览器显示成 pdf.exe，最经典
+        for ch in cls.RLO_CHARS:
+            if ch in name:
+                return "high", "文件名含双向文本控制字符（RLO），用于伪装真实扩展名"
+
+        # 2) 尾部空格/点：Windows 保存时会截断，.txt 有可能落成 .exe
+        stripped = name.rstrip(" .")
+        if stripped != name:
+            tail = name[len(stripped):]
+            ext_after = os.path.splitext(stripped)[1].lower()
+            if ext_after in settings.EXECUTABLE_EXTS:
+                return "high", (f"文件名尾部带 {tail!r}，Windows 落地时会截断成 "
+                                f"{ext_after}，疑似伪装")
+            return "mid", f"文件名尾部带 {tail!r}，落地时会被系统截断"
+
+        # 3) 双扩展名：report.pdf.exe / 照片.jpg.scr
+        parts = [p for p in name.lower().split(".") if p]
+        if len(parts) >= 3:
+            last = "." + parts[-1]
+            prev = "." + parts[-2]
+            if last in settings.EXECUTABLE_EXTS and prev in cls.DOC_EXTS:
+                return "high", (f"双扩展名伪装：{prev}{last}，"
+                                f"落地后实际按可执行文件运行")
+
+        # 4) 控制字符，正常文件名不会有
+        if any(ord(c) < 32 for c in name):
+            return "mid", "文件名含控制字符"
+
+        return "", ""
+
     def check_download(self, url: str, filename: str):
         """
         返回 (action, reason)
         action: "block"(直接阻止) / "quarantine"(隔离待查) / "allow"(正常)
+
+        v1.6.11 起判四层，顺序即优先级：
+          ① 文件名伪装（RLO / 双扩展名 / 尾部截断）—— 名字就在骗人，直接拦
+          ② 来源站点情报 —— 站本身是黑名单/色情/赌博/GSB，它下发的任何文件都收
+          ③ 文件类型 —— 可执行类默认拦，敏感类且来源未认证先隔离
+          ④ 兜底 —— 来源只是"可疑"或文件名有小毛病，一律先隔离再说
         """
         if not settings.ENABLE_DOWNLOAD_SHIELD:
             return "allow", ""
-        ext = os.path.splitext(filename or "")[1].lower()
+
+        name = os.path.basename(filename or "") or "download"
+        ext = os.path.splitext(name)[1].lower()
         host = rules.extract_domain(url) or ""
 
-        # 可执行/脚本类：默认阻止（可配置放行）
+        # ① 文件名伪装
+        risk, why = self.inspect_filename(name)
+        if risk == "high":
+            return "block", f"{why}：{name}"
+        name_warn = why if risk == "mid" else ""
+
+        # ② 来源站点过情报
+        src_level, src_reason = 0, ""
+        if getattr(settings, "ENABLE_DOWNLOAD_SOURCE_GATE", True) and host:
+            try:
+                res = self.check_url(url)
+                src_level, src_reason = res.level, res.reason
+            except Exception:  # noqa: BLE001 情报出错不该阻断正常下载
+                src_level, src_reason = 0, ""
+        if src_level >= 2:
+            return "block", (f"来源站点已被判定为危险（{src_reason}），"
+                             f"不接收它下发的任何文件（{name}）")
+
+        # ③ 文件类型
+        action, reason = "allow", ""
         if ext in settings.EXECUTABLE_EXTS:
             if settings.BLOCK_EXECUTABLE_DOWNLOAD:
-                return "block", f"禁止下载可执行/脚本文件（{ext or '未知类型'}）：{filename}"
-            return "quarantine", f"可执行文件已隔离待查：{filename}"
-
-        # 可疑类型（文档/压缩包）+ 非可信域名：先隔离
-        if ext in settings.SUSPICIOUS_EXTS and not self._match(
+                return "block", f"禁止下载可执行/脚本文件（{ext or '未知类型'}）：{name}"
+            action, reason = "quarantine", f"可执行文件已隔离待查：{name}"
+        elif ext in settings.SUSPICIOUS_EXTS and not self._match(
                 rules.registrable_domain(host), self._trusted):
-            return "quarantine", f"文件类型敏感（{ext}）且来源域名未认证，先隔离：{filename}"
+            action, reason = "quarantine", (
+                f"文件类型敏感（{ext}）且来源域名未认证，先隔离：{name}")
 
-        return "allow", ""
+        # ④ 兜底：来源可疑 / 文件名有瑕疵
+        if action == "allow":
+            if name_warn:
+                action, reason = "quarantine", f"{name_warn}，先隔离核验：{name}"
+            elif src_level == 1:
+                action, reason = "quarantine", (
+                    f"来源站点可疑（{src_reason}），先隔离：{name}")
+
+        return action, reason
 

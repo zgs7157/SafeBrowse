@@ -1582,13 +1582,13 @@ class MainWindow(QMainWindow):
         download.accept()
         self.status_label.setText(f"文件已进入隔离区扫描：{name}")
         download.stateChanged.connect(
-            lambda st, d=download: self._on_download_state(d, st))
+            lambda st, d=download, u=url: self._on_download_state(d, st, u))
 
-    def _on_download_state(self, download, state):
+    def _on_download_state(self, download, state, source=""):
         try:
             if state == QWebEngineDownloadRequest.DownloadState.DownloadCompleted:
                 path = download.path()
-                action, target = quarantine.quarantine_file(path)
+                action, target = quarantine.quarantine_file(path, source)
                 if action == "blocked":
                     self._blocked_count += 1
                     self._update_counts()

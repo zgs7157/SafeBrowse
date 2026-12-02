@@ -11,6 +11,90 @@ import json
 
 from browser import settings
 
+# ---------- 恶意文件指纹库（v1.6.11） ----------
+# data\bad_hashes.txt：每行一个 sha256，支持 # 注释。
+# 命中即封锁，不做任何"疑似"的讨论 —— 指纹是确定性证据。
+_HASH_CACHE = {"key": None, "hashes": set()}
+
+
+def load_bad_hashes(path: str = "") -> set:
+    """读指纹库，按 (路径, mtime) 缓存，改文件后下次自动重载。"""
+    path = path or getattr(settings, "BAD_HASH_FILE", "")
+    if not path:
+        return set()
+    try:
+        key = (path, os.path.getmtime(path))
+    except OSError:
+        return set()
+    if _HASH_CACHE["key"] == key:
+        return _HASH_CACHE["hashes"]
+
+    out = set()
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip().lower()
+                if len(line) == 64 and all(c in "0123456789abcdef" for c in line):
+                    out.add(line)
+    except OSError:
+        return set()
+    _HASH_CACHE["key"] = key
+    _HASH_CACHE["hashes"] = out
+    return out
+
+
+def hash_known_bad(sha256: str) -> bool:
+    return (sha256 or "").lower() in load_bad_hashes()
+
+
+# ---------- 扩展名与真实内容是否对得上（v1.6.11） ----------
+# 只列"正常文件绝不该错"的几类：图片、PDF、Office、压缩包。
+# 内容对不上不一定是病毒，但说明这个名字是假的 —— 隔离区里必须查清楚。
+MAGIC = {
+    ".pdf":  (b"%PDF",),
+    ".png":  (b"\x89PNG\r\n\x1a\n",),
+    ".jpg":  (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".gif":  (b"GIF87a", b"GIF89a"),
+    ".bmp":  (b"BM",),
+    ".zip":  (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"),
+    ".docx": (b"PK\x03\x04",),
+    ".xlsx": (b"PK\x03\x04",),
+    ".pptx": (b"PK\x03\x04",),
+    ".jar":  (b"PK\x03\x04",),
+    ".apk":  (b"PK\x03\x04",),
+    ".doc":  (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",),
+    ".xls":  (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",),
+    ".ppt":  (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",),
+    ".rar":  (b"Rar!\x1a\x07",),
+    ".7z":   (b"7z\xbc\xaf'\x1c",),
+    ".gz":   (b"\x1f\x8b",),
+}
+
+
+def _content_matches(head: bytes, ext: str) -> bool:
+    """扩展名声称的类型 vs 文件头。表外的扩展名一律返回 True（不判）。"""
+    sigs = MAGIC.get(ext)
+    if not sigs:
+        return True
+    if ext == ".webp":
+        return head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    return any(head.startswith(s) for s in sigs)
+
+
+def _double_ext(name: str) -> str:
+    """检测落地文件名是否双扩展名伪装，返回形如 '.pdf.exe'，否则空串。"""
+    parts = [p for p in (name or "").lower().split(".") if p]
+    if len(parts) < 3:
+        return ""
+    last = "." + parts[-1]
+    prev = "." + parts[-2]
+    exts = settings.EXECUTABLE_EXTS
+    docs = getattr(settings, "SUSPICIOUS_EXTS", set())
+    if last in exts and prev in docs:
+        return prev + last
+    return ""
+
 
 def scan_file(path: str):
     """
@@ -43,6 +127,13 @@ def scan_file(path: str):
         result["reason"] = f"无法读取文件内容: {e}"
         return result
 
+    # 指纹库：确定性证据，命中直接判恶意，不再往下看
+    if hash_known_bad(result["sha256"]):
+        result["verdict"] = "malicious"
+        result["reason"] = (f"命中恶意文件指纹库（{result['sha256'][:16]}…）"
+                            f"，该文件此前已被确认有问题")
+        return result
+
     # --- 内容级静态检测 ---
     try:
         with open(path, "rb") as f:
@@ -52,6 +143,18 @@ def scan_file(path: str):
 
     ext = result["ext"]
     reasons = []
+
+    # 落地名双扩展名复核：下载前已拦一次，但 Content-Disposition 可能改过名字
+    fake = _double_ext(os.path.basename(path))
+    if fake:
+        reasons.append(f"落地文件名是双扩展名伪装（{fake}）")
+        result["verdict"] = "malicious"
+
+    # 扩展名与真实内容对不上：名字说是图片/PDF，打开却是别的东西
+    if head and ext in MAGIC and not _content_matches(head, ext):
+        reasons.append(f"文件头与扩展名 {ext} 不符，内容不是它声称的类型（疑似改名伪装）")
+        if result["verdict"] == "clean":
+            result["verdict"] = "suspicious"
 
     # 容器格式识别（压缩包/归档/镜像）：
     # 合法容器本身不是威胁，压缩内容天然高熵，不能用"高熵"当判定依据
@@ -137,12 +240,13 @@ def scan_file(path: str):
     return result
 
 
-def quarantine_file(path: str):
+def quarantine_file(path: str, source: str = ""):
     """
     对隔离区内的文件做检疫。
     返回 (action, target_path)
       action: "blocked" 封锁（留在隔离区，加 .blocked 后缀、只读）
               "released" 放行（移动到 downloads 目录）
+    source: 下载来源 URL，只用于留痕，方便事后回溯是哪个站给的东西。
     """
     if not path or not os.path.exists(path):
         return "blocked", path
@@ -156,7 +260,7 @@ def quarantine_file(path: str):
             os.chmod(blocked_path, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
         except OSError:
             blocked_path = path
-        _log_quarantine(info, blocked_path, "blocked")
+        _log_quarantine(info, blocked_path, "blocked", source)
         return "blocked", blocked_path
 
     # 放行：移动到 downloads
@@ -165,16 +269,17 @@ def quarantine_file(path: str):
         shutil.move(path, target)
     except OSError:
         target = path
-    _log_quarantine(info, target, "released")
+    _log_quarantine(info, target, "released", source)
     return "released", target
 
 
-def _log_quarantine(info: dict, path: str, action: str):
+def _log_quarantine(info: dict, path: str, action: str, source: str = ""):
     os.makedirs(settings.INCIDENT_DIR, exist_ok=True)
     record = {
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
         "action": action,
         "file": path,
+        "source": source,
         **info,
     }
     logfile = os.path.join(settings.INCIDENT_DIR, "quarantine.log.jsonl")
