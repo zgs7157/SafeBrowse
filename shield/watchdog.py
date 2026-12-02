@@ -189,8 +189,23 @@ def trigger_av_scan():
     if res.get("ok"):
         wlog(f"自动查杀已拉起：{res['product']}，PID={res['pid']}，"
              f"类型={stype}，命令={res['cmd']}")
-    else:
-        wlog(f"自动查杀启动失败：{res.get('error')}")
+        return res
+
+    wlog(f"自动查杀启动失败：{res.get('error')}")
+
+    # 一个杀软都没有的机器：没有命令可调，也没有界面可点，转内置急救箱（v1.7.0）
+    try:
+        from shield import rescue
+        st = rescue.av_status()
+        if st.get("none") and getattr(settings, "ENABLE_RESCUE_BOX", True):
+            wlog("本机没有任何杀软，转而执行内置急救扫描 + 拉起 360 急救箱")
+            box = rescue.emergency(
+                "quick", budget=min(30, getattr(settings, "RESCUE_SCAN_BUDGET", 45)))
+            res["rescue"] = box
+            wlog(f"内置急救箱：{box.get('detail')}")
+    except Exception as e:  # noqa: BLE001
+        wlog(f"内置急救箱调用失败：{e!r}")
+
     return res
 
 

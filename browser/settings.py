@@ -82,16 +82,38 @@ ENABLE_AGENT_ON_HANG = True
 AGENT_HANG_SECONDS = 10          # 连续多少秒没响应算卡死
 AGENT_COOLDOWN = 600             # 触发一次后多久内不重复触发（秒）
 
+# ---------- 内置急救箱（v1.7.0） ----------
+# 一个杀软都没有的机器上（Defender 被裁掉、第三方一个没装），熔断和页面卡死
+# 那两条链路都落空：没有命令可调，也没有界面可点。这时用内置扫描器兜底 ——
+# 纯 Python、离线、不依赖任何外部程序，扫临时目录/启动项/Run 键这几处。
+# 同时会尝试拉起本机的 360 系统急救箱（没装就给官网地址）。
+ENABLE_RESCUE_BOX = True
+RESCUE_QUARANTINE_HITS = False   # 内置扫描发现的确定性问题是否直接隔离
+RESCUE_SCAN_BUDGET = 45          # 单次扫描时间上限（秒），防止急救本身拖垮机器
+
 # ---------- 危险文件扩展名（下载检疫用） ----------
 EXECUTABLE_EXTS = {
     ".exe", ".scr", ".bat", ".cmd", ".com", ".pif",
     ".msi", ".msp", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
     ".ps1", ".psm1", ".cmd", ".jar", ".dll", ".ocx", ".sys", ".drv",
-    ".hta", ".cpl", ".reg", ".inf", ".iso", ".apk", ".lnk", ".url",
+    ".hta", ".cpl", ".reg", ".inf", ".lnk", ".url",
     ".docm", ".xlsm", ".pptm", ".sfx",
 }
+
+# 只隔离、不直接拦的类型（v1.7.0）。
+# apk / iso 是正常用户会主动下载的东西（手机装应用、做启动盘），一刀切拦掉
+# 会挡住正当用途；但它们也确实可能被打包成投毒载体，所以仍然强制过隔离区
+# 扫描，扫完再决定放行还是封锁。不受「默认阻止可执行文件」开关影响。
+QUARANTINE_ONLY_EXTS = {".apk", ".iso"}
+
+# 安装包（exe/msi/msp）也走「先隔离扫描再放行」（v1.7.0）。
+# 拦 exe 等于把「从浏览器装软件」这件事整个堵死 —— 用户下 exe 绝大多数
+# 是为了装正经东西。改成隔离区扫一遍：带签名的正常安装包直接放行，
+# 命中指纹 / 伪装 / 来源危险的才封。关掉这个开关就回到 v1.6 的直接拒绝。
+EXE_QUARANTINE_ONLY = True
+
 # 高度可疑（脚本/宏类），中等风险（可执行但常见），低风险（文档/压缩包）
-SUSPICIOUS_EXTS = EXECUTABLE_EXTS | {
+SUSPICIOUS_EXTS = EXECUTABLE_EXTS | QUARANTINE_ONLY_EXTS | {
     ".doc", ".xls", ".ppt", ".pdf", ".zip", ".rar", ".7z",
     ".tar", ".gz", ".wim", ".img", ".vhd",
 }
@@ -240,6 +262,7 @@ def _load_user_config():
         "enable_heuristic": "ENABLE_HEURISTIC",
         "enable_download_shield": "ENABLE_DOWNLOAD_SHIELD",
         "block_executable_download": "BLOCK_EXECUTABLE_DOWNLOAD",
+        "exe_quarantine_only": "EXE_QUARANTINE_ONLY",
         "enable_download_source_gate": "ENABLE_DOWNLOAD_SOURCE_GATE",
         "start_page_mode": "START_PAGE_MODE",
         "start_page_url": "START_PAGE_URL",
@@ -272,6 +295,9 @@ def _load_user_config():
         "enable_agent_on_hang": "ENABLE_AGENT_ON_HANG",
         "agent_hang_seconds": "AGENT_HANG_SECONDS",
         "agent_cooldown": "AGENT_COOLDOWN",
+        "enable_rescue_box": "ENABLE_RESCUE_BOX",
+        "rescue_quarantine_hits": "RESCUE_QUARANTINE_HITS",
+        "rescue_scan_budget": "RESCUE_SCAN_BUDGET",
     }
     for key, attr in mapping.items():
         if key in cfg and isinstance(cfg[key], type(globals().get(attr))):

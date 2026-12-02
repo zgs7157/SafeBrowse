@@ -92,7 +92,15 @@ check("空文件名不报警", d.inspect_filename("") == ("", ""))
 print("\n--- 2. 下载判定（类型层） ---")
 
 action, _ = d.check_download("https://safe.example.com/a.exe", "setup.exe")
-check("exe 直接拦", action == "block", action)
+check("exe 先隔离，不再直接拒", action == "quarantine", action)
+
+action, _ = d.check_download("https://safe.example.com/a.msi", "setup.msi")
+check("msi 先隔离", action == "quarantine", action)
+
+settings.EXE_QUARANTINE_ONLY = False
+action, _ = d.check_download("https://safe.example.com/a.exe", "setup.exe")
+check("关掉安装包隔离策略后回到直接拦", action == "block", action)
+settings.EXE_QUARANTINE_ONLY = True
 
 action, _ = d.check_download("https://safe.example.com/a.bat", "run.bat")
 check("bat 直接拦", action == "block", action)
@@ -108,6 +116,24 @@ check("txt 正常放行", action == "allow", action)
 
 action, _ = d.check_download("https://safe.example.com/a.jpg", "pic.jpg")
 check("jpg 正常放行", action == "allow", action)
+
+# v1.7.0：apk / iso 从「直接拦」改成「只隔离扫描」
+action, why = d.check_download("https://safe.example.com/app.apk", "app.apk")
+check("apk 不再直接拦，改为隔离", action == "quarantine", action)
+check("apk 理由写明只隔离类型", "只隔离" in why, why)
+
+action, _ = d.check_download("https://safe.example.com/win.iso", "win.iso")
+check("iso 不再直接拦，改为隔离", action == "quarantine", action)
+
+action, _ = d.check_download("https://trusted.example/app.apk", "app.apk")
+check("白名单站点的 apk 也要过隔离区", action == "quarantine", action)
+
+check("apk 已移出硬拦名单", ".apk" not in settings.EXECUTABLE_EXTS)
+check("iso 已移出硬拦名单", ".iso" not in settings.EXECUTABLE_EXTS)
+check("apk/iso 都在只隔离名单里",
+      {".apk", ".iso"} <= set(settings.QUARANTINE_ONLY_EXTS))
+check("apk/iso 仍在敏感名单里（隔离后要扫）",
+      {".apk", ".iso"} <= set(settings.SUSPICIOUS_EXTS))
 
 # 文件名伪装优先级高于一切
 action, why = d.check_download("https://safe.example.com/a.exe", "report.pdf.exe")
@@ -157,11 +183,13 @@ d.check_url = _real_check_url
 
 # ============ 4. 可执行放行开关 ============
 print("\n--- 4. 可执行放行开关 ---")
+settings.EXE_QUARANTINE_ONLY = False
 settings.BLOCK_EXECUTABLE_DOWNLOAD = False
 action, why = d.check_download("https://safe.example.com/a.exe", "setup.exe")
-check("允许可执行时改为隔离", action == "quarantine", action)
-check("开关关闭后理由写明隔离待查", "隔离" in why, why)
+check("两道关都放开时 exe 才允许隔离待查", action == "quarantine", action)
+check("理由写明隔离待查", "隔离" in why, why)
 settings.BLOCK_EXECUTABLE_DOWNLOAD = True
+settings.EXE_QUARANTINE_ONLY = True
 
 # 总开关
 settings.ENABLE_DOWNLOAD_SHIELD = False
@@ -238,6 +266,55 @@ check("落地双扩展名判恶意", info["verdict"] == "malicious", info["verdi
 
 check("表外扩展名不误伤",
       quarantine.scan_file(mk("note.txt", b"anything"))["verdict"] == "clean")
+
+# ---- v1.7.0：正常安装包必须能过隔离区 ----
+
+
+def _mk_pe(signed=False):
+    """手搓一个最小 PE，用来测签名目录项判定。"""
+    data = bytearray(0x200)
+    data[0:2] = b"MZ"
+    data[0x3C:0x40] = (0x40).to_bytes(4, "little")      # e_lfanew
+    data[0x40:0x44] = b"PE\0\0"
+    data[0x54:0x56] = (0xE0).to_bytes(2, "little")      # SizeOfOptionalHeader
+    data[0x58:0x5A] = (0x10B).to_bytes(2, "little")     # PE32
+    if signed:
+        # DataDirectory[4] = Security：opt(0x58) + 0x60 + 4*8 = 0xD8
+        data[0xD8:0xDC] = (0x400).to_bytes(4, "little")
+        data[0xDC:0xE0] = (0x100).to_bytes(4, "little")
+    return bytes(data)
+
+
+info = quarantine.scan_file(mk("unsigned.exe", _mk_pe(False)))
+check("无签名 exe 不判恶意", info["verdict"] == "clean", info["verdict"])
+check("理由写明没有数字签名", "没有数字签名" in info["reason"], info["reason"])
+
+info = quarantine.scan_file(mk("signed.exe", _mk_pe(True)))
+check("带签名 exe 判干净", info["verdict"] == "clean", info["verdict"])
+check("理由写明带数字签名", "数字签名" in info["reason"], info["reason"])
+
+check("pe_signed 认得出签名目录", quarantine.pe_signed(
+    mk("s2.exe", _mk_pe(True))) is True)
+check("pe_signed 认得出没签名", quarantine.pe_signed(
+    mk("s3.exe", _mk_pe(False))) is False)
+
+_signed = r"C:\Python314\python.exe"
+if os.path.isfile(_signed):
+    check("真实的 python.exe 读出带签名", quarantine.pe_signed(_signed) is True)
+
+# 系统里有不少文件是「目录签名（catalog）」，PE 里没有证书表，读出来是 False。
+# 这是预期行为：判定的是「有没有嵌入签名」，不是「文件被没被系统认可」。
+_np = r"C:\Windows\System32\notepad.exe"
+if os.path.isfile(_np):
+    check("目录签名的文件不误报成有嵌入签名",
+          quarantine.pe_signed(_np) in (False, None))
+
+# 正常 apk（zip 容器）不能因为扩展名被判可疑
+p_apk = os.path.join(TMP, "app.apk")
+with zipfile.ZipFile(p_apk, "w") as z:
+    z.writestr("AndroidManifest.xml", "<manifest/>")
+check("正常 apk 放行", quarantine.scan_file(p_apk)["verdict"] == "clean",
+      quarantine.scan_file(p_apk))
 
 # ============ 7. 隔离区全链路 ============
 print("\n--- 7. 隔离区全链路 ---")

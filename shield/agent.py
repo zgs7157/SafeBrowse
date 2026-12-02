@@ -677,7 +677,25 @@ def scan_full(av_name: str = "", total_timeout: float = 45.0) -> dict:
         log(f"没找到叫「{av_name}」的杀软，改成自动挑")
         av = pick_av()
     if not av:
-        log("没有可用的第三方杀软，放弃界面路线")
+        log("没有可用的第三方杀软，改走内置急救箱")
+        try:
+            from shield import rescue
+            if getattr(settings, "ENABLE_RESCUE_BOX", True):
+                box = rescue.launch_sysrescue()
+                if box.get("ok"):
+                    log(f"已拉起 360 系统急救箱：{box.get('exe')}")
+                    return {"ok": True, "product": "360 系统急救箱",
+                            "detail": "已打开 360 系统急救箱，点「开始急救」"}
+                scan = rescue.builtin_scan(
+                    "quick", budget=min(30, getattr(
+                        settings, "RESCUE_SCAN_BUDGET", 45)))
+                n = len(scan.get("hits") or [])
+                log(f"内置急救扫描完成：{scan.get('scanned')} 个文件，{n} 条发现")
+                return {"ok": True, "product": "内置急救箱",
+                        "detail": (f"本机没有杀软：内置扫描 {scan.get('scanned')} "
+                                   f"个文件，发现 {n} 条，报告 {scan.get('report')}")}
+        except Exception as e:  # noqa: BLE001
+            log(f"内置急救箱调用失败：{e!r}")
         return {"ok": False, "product": "", "detail": "没找到可操作的杀软"}
     name = av.get("name") or ""
     play = _playbook_for(name)

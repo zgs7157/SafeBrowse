@@ -379,7 +379,14 @@ class ThreatDetector:
 
         # ③ 文件类型
         action, reason = "allow", ""
-        if ext in settings.EXECUTABLE_EXTS:
+        qonly = set(getattr(settings, "QUARANTINE_ONLY_EXTS", set()))
+        if getattr(settings, "EXE_QUARANTINE_ONLY", True):
+            qonly |= {".exe", ".msi", ".msp"}
+        if ext in qonly:
+            # 安装包 / apk / iso：不直接拒，但必须过隔离区扫描再放行
+            action, reason = "quarantine", (
+                f"{ext} 属于只隔离类型，先送隔离区扫描再放行：{name}")
+        elif ext in settings.EXECUTABLE_EXTS:
             if settings.BLOCK_EXECUTABLE_DOWNLOAD:
                 return "block", f"禁止下载可执行/脚本文件（{ext or '未知类型'}）：{name}"
             action, reason = "quarantine", f"可执行文件已隔离待查：{name}"

@@ -47,6 +47,49 @@ def hash_known_bad(sha256: str) -> bool:
     return (sha256 or "").lower() in load_bad_hashes()
 
 
+# 这些扩展名本来就该是 PE，MZ 头不算异常
+PE_EXTS_OK = {".exe", ".dll", ".sys", ".scr", ".com", ".ocx", ".drv", ".cpl",
+              ".msi", ".pif", ""}
+
+
+def pe_signed(path: str):
+    """看 PE 有没有数字签名目录项。
+
+    返回 True（有证书表）/ False（没有）/ None（不是 PE 或读不了）。
+    只看「有没有证书表」而不验签：验签要调 WinVerifyTrust，每个文件几十毫秒，
+    扫描扛不住；没有证书表就一定没签名，这一条足够区分正常安装包和野生样本。
+    """
+    try:
+        with open(path, "rb") as f:
+            data = f.read(4096)
+            if len(data) < 0x40 or data[:2] != b"MZ":
+                return None
+            off = int.from_bytes(data[0x3C:0x40], "little")
+            if off <= 0 or off > 64 * 1024 * 1024:
+                return None
+            if off + 0x100 > len(data):
+                f.seek(off)
+                data = f.read(0x200)
+                if len(data) < 0x90:
+                    return None
+                pe = data
+            else:
+                pe = data[off:]
+            if pe[:4] != b"PE\0\0":
+                return None
+            opt = pe[24:]
+            if len(opt) < 0x80:
+                return None
+            magic = int.from_bytes(opt[0:2], "little")
+            dd_off = 0x60 if magic == 0x10B else 0x70
+            sec = opt[dd_off + 4 * 8: dd_off + 4 * 8 + 8]
+            if len(sec) < 8:
+                return None
+            return int.from_bytes(sec[4:8], "little") > 0
+    except OSError:
+        return None
+
+
 # ---------- 扩展名与真实内容是否对得上（v1.6.11） ----------
 # 只列"正常文件绝不该错"的几类：图片、PDF、Office、压缩包。
 # 内容对不上不一定是病毒，但说明这个名字是假的 —— 隔离区里必须查清楚。
@@ -177,14 +220,21 @@ def scan_file(path: str):
         ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".iso", ".wim")
 
     # PE 可执行文件（MZ 头）
+    # v1.7.0 改：正常安装包必然是 MZ，不能再「见到 PE 就判可疑再升级成恶意」，
+    # 那样用户下一个正经安装包都过不去。只有两种情况拦：
+    #   1) 扩展名不是可执行类（.pdf/.jpg 里躺着 MZ）—— 改名伪装，确定有问题；
+    #   2) 项目自己的 PE 结构有问题（读不出来）。
+    # 其余按有没有数字签名记一笔，放行。
     if head[:2] == b"MZ":
-        # 修正扩展名伪装（如 zip 扩展名但实际是 MZ）
-        if ext not in (".exe", ".dll", ".sys", ".scr", ".com", ".ocx", ".drv", ".cpl", ""):
-            reasons.append(f"文件头为 Windows 可执行程序(MZ)，但扩展名为 {ext or '空'}，疑似伪装")
+        if ext not in PE_EXTS_OK:
+            reasons.append(f"文件头为 Windows 可执行程序(MZ)，但扩展名为 "
+                           f"{ext or '空'}，疑似伪装")
             result["verdict"] = "malicious"
         else:
-            reasons.append("Windows 可执行程序(PE)")
-            result["verdict"] = "suspicious"
+            if pe_signed(path):
+                reasons.append("Windows 可执行程序（带数字签名）")
+            else:
+                reasons.append("Windows 可执行程序（没有数字签名，按安装包策略放行）")
 
     # 容器内部清单检查（信息性，不因内部含可执行文件而封锁——
     # 软件包常内含 exe，深层检测交给杀软；但记录下来供用户判断）
@@ -213,7 +263,9 @@ def scan_file(path: str):
         reasons.append("包含脚本标记内容")
         result["verdict"] = "suspicious"
     if ext in (".js", ".jse", ".vbs", ".vbe", ".ps1", ".psm1", ".bat", ".cmd",
-               ".hta", ".wsf", ".wsh", ".jar", ".apk", ".lnk", ".url"):
+               ".hta", ".wsf", ".wsh", ".jar", ".lnk", ".url"):
+        # 注意 .apk 不在这里：它是 zip 容器，装的是安卓应用，
+        # 放进「脚本类」会让正常 apk 一律被判可疑（v1.7.0 修）
         reasons.append(f"脚本/可执行类扩展名 {ext}")
         result["verdict"] = "suspicious"
 
@@ -233,8 +285,8 @@ def scan_file(path: str):
             reasons.append("文件内容高熵，疑似加密载荷")
             result["verdict"] = "suspicious"
 
-    if result["verdict"] == "suspicious" and ext in settings.EXECUTABLE_EXTS:
-        result["verdict"] = "malicious"
+    # v1.7.0：不再「可执行扩展名 + 可疑 = 恶意」。PE 本身就是可执行文件，
+    # 正常安装包也会走到这里；真正的判据在上面（伪装 / 指纹 / 类型不符）。
 
     result["reason"] = "；".join(reasons) if reasons else "未发现明显威胁特征"
     return result

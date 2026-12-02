@@ -1597,9 +1597,9 @@ class MainWindow(QMainWindow):
                         f"文件含威胁特征，已封锁在隔离区：\n{target}\n\n"
                         f"（文件已加 .blocked 后缀并设为只读）")
                 else:
-                    QMessageBox.information(
-                        self, "检疫结果：放行",
-                        f"扫描未见明显威胁，已放行到：\n{target}")
+                    # 放行不弹窗：正常装软件的场景天天有，弹一次烦一次。
+                    # 结果写在状态栏，想看细节翻 logs\incidents\quarantine.log.jsonl
+                    self.status_label.setText(f"检疫通过，已放行：{target}")
         except Exception as e:  # noqa: BLE001
             self.status_label.setText(f"下载检疫异常：{e}")
 

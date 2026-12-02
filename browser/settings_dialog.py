@@ -214,7 +214,12 @@ class SettingsDialog(QDialog):
         self.cb_dlshield.setChecked(settings.ENABLE_DOWNLOAD_SHIELD)
         grid.addWidget(self.cb_dlshield, 4, 0, 1, 2)
 
-        self.cb_blkexe = QCheckBox("默认阻止可执行/脚本文件下载")
+        self.cb_exe_qonly = QCheckBox(
+            "安装包（exe/msi）只隔离扫描，不直接拒（推荐）")
+        self.cb_exe_qonly.setChecked(
+            getattr(settings, "EXE_QUARANTINE_ONLY", True))
+
+        self.cb_blkexe = QCheckBox("默认阻止脚本文件下载（bat/vbs/ps1 等）")
         self.cb_blkexe.setChecked(settings.BLOCK_EXECUTABLE_DOWNLOAD)
 
         # 下载来源闸门（v1.6.11）：站本身有问题，它下发的文件一个都别放
@@ -226,6 +231,7 @@ class SettingsDialog(QDialog):
         dl_box = QVBoxLayout()
         dl_box.setContentsMargins(0, 0, 0, 0)
         dl_box.setSpacing(4)
+        dl_box.addWidget(self.cb_exe_qonly)
         dl_box.addWidget(self.cb_blkexe)
         dl_box.addWidget(self.cb_dlsrc)
         dl_wrap = QWidget()
@@ -276,11 +282,29 @@ class SettingsDialog(QDialog):
         sep2.setStyleSheet("background:#e3e7eb;margin:10px 0 4px 0;")
         grid.addWidget(sep2, 11, 0, 1, 2)
 
+        # —— 内置急救箱（v1.7.0） ——
+        self.cb_rescue = QCheckBox(
+            "内置急救箱（一个杀软都没有时，用内置扫描兜底 + 拉起 360 急救箱）")
+        self.cb_rescue.setChecked(
+            getattr(settings, "ENABLE_RESCUE_BOX", True))
+        grid.addWidget(self.cb_rescue, 12, 0, 1, 2)
+
+        rrow = QHBoxLayout()
+        self.lbl_rescue_state = QLabel("检测中…")
+        self.lbl_rescue_state.setWordWrap(True)
+        self.lbl_rescue_state.setMinimumWidth(320)
+        rrow.addWidget(self.lbl_rescue_state, 1)
+        btn_rescue = QPushButton("立即急救扫描")
+        btn_rescue.clicked.connect(self._run_rescue_now)
+        rrow.addWidget(btn_rescue)
+        grid.addLayout(rrow, 13, 0, 1, 2)
+        self._refresh_rescue_state()
+
         self.cb_agent_hang = QCheckBox(
             "页面卡死时代人点杀软的全盘扫描（模拟鼠标走界面，不走命令行）")
         self.cb_agent_hang.setChecked(
             getattr(settings, "ENABLE_AGENT_ON_HANG", True))
-        grid.addWidget(self.cb_agent_hang, 12, 0, 1, 2)
+        grid.addWidget(self.cb_agent_hang, 14, 0, 1, 2)
 
         grow = QHBoxLayout()
         grow.addWidget(QLabel("卡死判定"))
@@ -291,7 +315,7 @@ class SettingsDialog(QDialog):
             int(getattr(settings, "AGENT_HANG_SECONDS", 10)))
         grow.addWidget(self.spin_agent_hang)
         grow.addStretch(1)
-        grid.addLayout(grow, 13, 0, 1, 2)
+        grid.addLayout(grow, 15, 0, 1, 2)
 
         grow2 = QHBoxLayout()
         self.lbl_agent_state = QLabel("检测中…")
@@ -301,7 +325,7 @@ class SettingsDialog(QDialog):
         btn_agent = QPushButton("立即试一次")
         btn_agent.clicked.connect(self._run_agent_now)
         grow2.addWidget(btn_agent)
-        grid.addLayout(grow2, 14, 0, 1, 2)
+        grid.addLayout(grow2, 16, 0, 1, 2)
         self._refresh_agent_state()
 
         tip = QLabel("阈值与开关保存后立即生效；黑/白名单保存后自动热加载。\n"
@@ -313,10 +337,14 @@ class SettingsDialog(QDialog):
                      "这时默认扫描调不起来，需要在上面的命令框里填该杀软自己的扫描命令。\n\n"
                      "页面卡死代打：允许命令行的杀软用上面的路径；像火绒这种只认界面的，\n"
                      "超时后会有个短命进程去唤起它、点开下拉箭头、点「全盘查杀」，全程模拟鼠标，\n"
-                     "不碰它的自保。同一个浏览器实例 10 分钟内只代打一次，记录在 logs\\agent.log。")
+                     "不碰它的自保。同一个浏览器实例 10 分钟内只代打一次，记录在 logs\\agent.log。\n\n"
+                     "内置急救箱：给一个杀软都没有的机器兜底。内置扫描器纯 Python 离线运行，\n"
+                     "扫临时目录/下载目录/启动项/Run 键，只认确定性证据，可疑的只报不杀；\n"
+                     "同时会尝试拉起本机的 360 系统急救箱（没装会提示官网地址）。\n"
+                     "报告写在 logs\\rescue\\，记录在 logs\\rescue.log。")
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#667;font-size:12px;")
-        grid.addWidget(tip, 15, 0, 1, 2)
+        grid.addWidget(tip, 17, 0, 1, 2)
         grid.setColumnStretch(1, 1)
         return w
 
@@ -364,6 +392,70 @@ class SettingsDialog(QDialog):
         else:
             QMessageBox.warning(self, "启动失败",
                                 res.get("error") or "未知错误")
+
+    def _refresh_rescue_state(self):
+        """显示本机杀软状况 + 360 急救箱是否已安装"""
+        try:
+            from shield import rescue
+            st = rescue.av_status()
+            box = rescue.find_sysrescue()
+            if st.get("none"):
+                txt = "本机没有可用杀软 —— 内置急救箱是第一道，也是唯一一道防线"
+                warn = True
+            else:
+                names = "、".join(st.get("names") or [])
+                if not names:
+                    names = "Windows Defender" if st.get("defender") else "未知"
+                txt = f"本机杀软：{names}；零杀软时内置急救箱自动接手"
+                warn = False
+            if box:
+                txt += f"\n360 系统急救箱：已找到（{box}）"
+            else:
+                txt += f"\n360 系统急救箱：未安装（官网 {rescue.OFFICIAL_URL}）"
+        except Exception as e:  # noqa: BLE001
+            txt, warn = f"急救箱检测失败：{e}", True
+        self.lbl_rescue_state.setText(txt)
+        self.lbl_rescue_state.setStyleSheet(
+            "color:#c2703a;font-size:12px;" if warn
+            else "color:#2e9e63;font-size:12px;")
+
+    def _run_rescue_now(self):
+        """立刻跑一次内置急救扫描，并把 360 急救箱拉起来（如果装了）"""
+        import threading
+
+        self.lbl_rescue_state.setText("正在扫描…（临时目录、下载目录、启动项）")
+
+        def _work():
+            try:
+                from shield import rescue
+                res = rescue.emergency(
+                    "quick", budget=getattr(settings, "RESCUE_SCAN_BUDGET", 45))
+            except Exception as e:  # noqa: BLE001
+                res = {"ok": False, "detail": f"执行失败：{e}"}
+
+            def _done():
+                self._refresh_rescue_state()
+                scan = res.get("scan") or {}
+                if not res.get("ok"):
+                    QMessageBox.warning(self, "急救失败", res.get("detail", ""))
+                    return
+                n = len(scan.get("hits") or [])
+                msg = (f"扫了 {scan.get('scanned', 0)} 个文件，用时 "
+                       f"{scan.get('duration', 0)} 秒，发现 {n} 条。\n\n"
+                       f"报告：{scan.get('report') or '（未生成）'}")
+                box = res.get("sysrescue") or {}
+                if box.get("ok"):
+                    msg += "\n\n已打开 360 系统急救箱，点「开始急救」。"
+                else:
+                    msg += (f"\n\n本机没有 360 系统急救箱，需要更强查杀时去官网下载：\n"
+                            f"{(box.get('url') or '')}")
+                QMessageBox.information(self, "急救扫描完成", msg)
+
+            # 回到 UI 线程再弹窗
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, _done)
+
+        threading.Thread(target=_work, daemon=True).start()
 
     def _refresh_agent_state(self):
         """显示 Agent 上次代打的结果（读 logs\\agent.log 末尾）"""
@@ -870,6 +962,7 @@ class SettingsDialog(QDialog):
         settings.ENABLE_HEURISTIC = self.cb_heuristic.isChecked()
         settings.ENABLE_DOWNLOAD_SHIELD = self.cb_dlshield.isChecked()
         settings.BLOCK_EXECUTABLE_DOWNLOAD = self.cb_blkexe.isChecked()
+        settings.EXE_QUARANTINE_ONLY = self.cb_exe_qonly.isChecked()
         settings.ENABLE_DOWNLOAD_SOURCE_GATE = self.cb_dlsrc.isChecked()
 
         # ---- 通用设置：启动页 / 搜索引擎 / 下载目录 ----
@@ -942,6 +1035,7 @@ class SettingsDialog(QDialog):
         # ---- 页面卡死代打 ----
         settings.ENABLE_AGENT_ON_HANG = self.cb_agent_hang.isChecked()
         settings.AGENT_HANG_SECONDS = int(self.spin_agent_hang.value())
+        settings.ENABLE_RESCUE_BOX = self.cb_rescue.isChecked()
 
         # 持久化
         try:
@@ -954,6 +1048,7 @@ class SettingsDialog(QDialog):
                     "enable_heuristic": settings.ENABLE_HEURISTIC,
                     "enable_download_shield": settings.ENABLE_DOWNLOAD_SHIELD,
                     "block_executable_download": settings.BLOCK_EXECUTABLE_DOWNLOAD,
+                    "exe_quarantine_only": settings.EXE_QUARANTINE_ONLY,
                     "enable_download_source_gate":
                         settings.ENABLE_DOWNLOAD_SOURCE_GATE,
                     "start_page_mode": settings.START_PAGE_MODE,
@@ -985,6 +1080,8 @@ class SettingsDialog(QDialog):
                     "av_scan_cmd": settings.AV_SCAN_CMD,
                     "enable_agent_on_hang": settings.ENABLE_AGENT_ON_HANG,
                     "agent_hang_seconds": settings.AGENT_HANG_SECONDS,
+                    "enable_rescue_box": settings.ENABLE_RESCUE_BOX,
+                    "rescue_scan_budget": settings.RESCUE_SCAN_BUDGET,
                 }, f, ensure_ascii=False, indent=2)
         except OSError as e:
             QMessageBox.critical(self, "保存失败",
