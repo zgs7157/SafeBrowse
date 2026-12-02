@@ -46,4 +46,11 @@ build*.log
 # 用户导入的扩展包（运行时数据）
 extensions/
 
-
+# ---- 安卓版 ----
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
+android/*.jks
+android/.idea/
