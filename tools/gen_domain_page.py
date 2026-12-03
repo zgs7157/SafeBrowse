@@ -124,7 +124,7 @@ footer{flex:0 0 auto;padding:8px 16px calc(8px + env(safe-area-inset-bottom));fo
 </div>
 
 <footer>
-  <span>快照 645,038 条 · 随包内置</span>
+  <span id="snap">正在统计…</span>
   <span id="foot">点击任意行复制域名</span>
 </footer>
 
@@ -193,6 +193,7 @@ footer{flex:0 0 auto;padding:8px 16px calc(8px + env(safe-area-inset-bottom));fo
       off += ln;
     }
     document.getElementById('total').textContent = n.toLocaleString() + ' 条';
+    document.getElementById('snap').textContent = '快照 ' + n.toLocaleString() + ' 条 · 每日同步上游';
     buildChips();
     apply();
     document.getElementById('loading').classList.add('hide');

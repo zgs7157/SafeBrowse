@@ -1415,6 +1415,45 @@ cd android
 - 域名库总量 645,038 条（原 645,036，去重后新增 2 条）。
 - 全量清单改为线上只读页面，随库重建，不再单独维护本地副本。
 
+**v1.0.2**（2026-12-03）：
+
+- 接入上游情报库自动同步：色情表接 oisd nsfw，钓鱼/恶意表接 Phishing Army 与
+  URLhaus 镜像，合并后重建 `domains.dat` 与清单页，并自动部署到
+  Cloudflare Pages（`safebrowse-domains.pages.dev`）
+- 同步策略**只增不减**：新表与旧库取并集，避免上游临时缩水导致漏拦
+- 库规模 662,033 条（色情 505,556 / 钓鱼恶意 152,004 / 赌博 4,526 / 黑名单若干）
+- 本版 APK 已带最新库
+
+### 26.8 情报库自动同步
+
+```powershell
+python tools\sync_intel.py                # 检查上游 → 有变化才重建+部署
+python tools\sync_intel.py --force        # 强制重建
+python tools\sync_intel.py --no-deploy    # 只更新本地
+python tools\sync_intel.py --skip-download # 用现有 data 重建
+```
+
+流程：
+
+```
+下载 oisd nsfw / Phishing Army / URLhaus
+  → 解析成域名（去通配、去 hosts 前缀、去重）
+  → 与现有库取并集（只增不减）
+  → build_domain_db.py 重建 assets/domains.dat
+  → gen_domain_page.py 重建清单页
+  → wrangler pages deploy 推到 Cloudflare
+```
+
+- 指纹存在 `data/intel_state.json`（两个表的 sha256），上游没变就跳过重建，
+  每天定时跑也不会白折腾。
+- 新表条目数不足旧库一半时判为异常，拒绝覆盖并退出 1。
+- 下载失败不覆盖本地表，本地库保持可用。
+- 日志追加到 `logs/intel_sync.log`。
+- 计划任务 `SafeBrowse-IntelSync` 每天 09:00 跑一次（登录状态下执行）。
+
+**APK 不跟着每天发版**：库里更新是网页端实时生效的，APK 只在发版时把当时的库
+一起打进去。要立刻让手机用上新库，就重新打包发版。
+
 ---
 
 ## 许可证
