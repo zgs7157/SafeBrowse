@@ -11,3 +11,7 @@ malware.wicar.org
 
 # ---- 用户自定义黑名单（示例格式，删除此行后直接写域名） ----
 # example-bad-domain.com
+
+# ---- 2026-12 实测挂马跳转站群（空壳页面 + kris.js 判 UA 后 iframe 落地） ----
+dgbg.top
+ropadvkk.cn
