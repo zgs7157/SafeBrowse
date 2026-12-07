@@ -8,10 +8,10 @@ import threading
 import time
 
 from PySide6.QtCore import QUrl, QTimer, Qt, Signal
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QDesktopServices
 from PySide6.QtWidgets import (QApplication, QLineEdit, QMainWindow, QMessageBox,
                                QTabWidget, QToolBar, QLabel, QVBoxLayout, QWidget,
-                               QPushButton)
+                               QPushButton, QMenu, QDialog)
 
 from PySide6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEnginePage,
                                      QWebEngineProfile, QWebEngineScript,
@@ -154,6 +154,52 @@ class SafeWebView(QWebEngineView):
         self.page().setHtml(ui.start_page_html(settings.SEARCH_URL),
                             QUrl("safe-browse://start/"))
 
+    def contextMenuEvent(self, event):
+        # 先把开发者工具页挂上，「检查元素」才能落到 DevTools 窗口
+        self._window.ensure_devtools(self)
+
+        req = self.lastContextMenuRequest()
+        link = req.linkUrl() if req is not None else QUrl()
+        has_link = link is not None and not link.isEmpty()
+        target = link if has_link else self.url()
+        page = self.page()
+        hist = page.history()
+
+        menu = QMenu(self)
+
+        a_back = menu.addAction("后退")
+        a_back.setEnabled(hist.canGoBack())
+        a_back.triggered.connect(lambda *_: page.triggerAction(QWebEnginePage.Back))
+
+        a_fwd = menu.addAction("前进")
+        a_fwd.setEnabled(hist.canGoForward())
+        a_fwd.triggered.connect(lambda *_: page.triggerAction(QWebEnginePage.Forward))
+
+        a_reload = menu.addAction("刷新")
+        a_reload.triggered.connect(lambda *_: page.triggerAction(QWebEnginePage.Reload))
+
+        menu.addSeparator()
+
+        if has_link:
+            a_copy = menu.addAction("复制链接地址")
+            a_copy.triggered.connect(
+                lambda *_: page.triggerAction(QWebEnginePage.CopyLinkToClipboard))
+
+        a_open = menu.addAction("在外部浏览器打开")
+        a_open.setEnabled(target is not None and not target.isEmpty())
+        a_open.triggered.connect(lambda *_: QDesktopServices.openUrl(target))
+
+        menu.addSeparator()
+
+        a_inspect = menu.addAction("检查元素")
+        a_inspect.triggered.connect(
+            lambda *_: (self._window.open_devtools(self),
+                        page.triggerAction(QWebEnginePage.InspectElement)))
+        a_dev = menu.addAction("开发者工具")
+        a_dev.triggered.connect(lambda *_: self._window.open_devtools(self))
+
+        menu.exec(event.globalPos())
+
 
 class MainWindow(QMainWindow):
 
@@ -197,7 +243,11 @@ class MainWindow(QMainWindow):
         self._dns_last = {}           # host -> 最近一次 DNS 核验结果（v1.6.5）
         self._vision_ignored = set()  # 受保护平台命中但已忽略的域名（避免刷日志）
         self._store_busy = set()      # 正在下载的商店扩展 id（v1.6.6）
-        self._store_polling = False   # 队列轮询是否在飞行中，避免堆积
+        self._store_polling = False   # 队列轮询是否在飞行中
+
+        # 开发者工具弹窗（懒创建，复用同一个 devtools page）
+        self._devtools_dlg = None
+        self._devtools_view = None
 
         # 网络加载状态（按标签页记录计时，用 id(view) 作键避免持有对象）
         self._net_state = {}
@@ -363,6 +413,32 @@ class MainWindow(QMainWindow):
     def current_view(self) -> SafeWebView:
         return self.tabs.currentWidget()
 
+    # ---------------- 开发者工具 ----------------
+    def ensure_devtools(self, view):
+        """把视图页面挂到复用的 DevTools page（不弹窗，供「检查元素」用）"""
+        if view is None:
+            return
+        if self._devtools_dlg is None:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("开发者工具")
+            dlg.resize(1100, 720)
+            lay = QVBoxLayout(dlg)
+            lay.setContentsMargins(0, 0, 0, 0)
+            dv = QWebEngineView()
+            lay.addWidget(dv)
+            self._devtools_dlg = dlg
+            self._devtools_view = dv
+        view.page().setDevToolsPage(self._devtools_view.page())
+
+    def open_devtools(self, view):
+        """打开 DevTools 弹窗并绑定到指定视图"""
+        self.ensure_devtools(view)
+        host = view.url().host() or "about:blank"
+        self._devtools_dlg.setWindowTitle(f"开发者工具 - {host}")
+        self._devtools_dlg.show()
+        self._devtools_dlg.raise_()
+        self._devtools_dlg.activateWindow()
+
     def add_new_tab(self):
         return self._add_tab()
 
@@ -404,6 +480,8 @@ class MainWindow(QMainWindow):
         view = self.current_view()
         if view is None:
             return
+        # DevTools 跟随当前标签页重新绑定
+        self.ensure_devtools(view)
         s = view.url().toString()
         if s.startswith("safe-browse://blocked/"):
             self.address.setText("访问已拦截")

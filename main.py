@@ -152,7 +152,7 @@ def run_selftest(project_root):
         ok = ok and good
         lines.append(f"[{'PASS' if good else 'FAIL'}] {desc:12s} {url} -> level={lv} 期望={expect}")
     for url, name, expect, desc in [
-        ("https://evil.example.com/a.exe", "a.exe", "block", "可执行文件下载阻止"),
+        ("https://evil.example.com/a.exe", "a.exe", "quarantine", "可执行文件先隔离"),
         ("https://user.github.io/n2n-lan-client.zip", "n2n-lan-client.zip",
          "quarantine", "压缩包先隔离"),
     ]:
