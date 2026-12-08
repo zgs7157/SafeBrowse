@@ -18,8 +18,9 @@ from PySide6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEnginePage,
                                      QWebEngineSettings)
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
-from browser import extensions, network_status, settings, store_inject, ui
+from browser import extensions, netdisk, network_status, settings, store_inject, ui
 from browser.extension_dialog import VERDICT_STYLE, ExtensionDialog
+from browser.netdisk_dialog import NetDiskDialog
 from browser.settings_dialog import SettingsDialog
 from shield.detector import ThreatDetector, ThreatResult
 from shield import (dnsguard, feeds, gsb_sync, quarantine, rules, safebrowsing,
@@ -249,6 +250,9 @@ class MainWindow(QMainWindow):
         self._devtools_dlg = None
         self._devtools_view = None
 
+        # cookieStore 累积：domain -> [QNetworkCookie]，供网盘提取扩展读取当前域会话
+        self._cookie_jar = {}
+
         # 网络加载状态（按标签页记录计时，用 id(view) 作键避免持有对象）
         self._net_state = {}
         self._net_current = {"state": network_status.STATE_IDLE,
@@ -305,6 +309,11 @@ class MainWindow(QMainWindow):
         self.profile.setPersistentCookiesPolicy(
             QWebEngineProfile.PersistentCookiesPolicy.NoPersistentCookies)
         self.profile.downloadRequested.connect(self._on_download_requested)
+        # 累积当前会话 cookie，供网盘提取扩展读取（仅本机，不外传）
+        try:
+            self.profile.cookieStore().cookieAdded.connect(self._on_cookie_added)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _build_ui(self):
         # 工具栏
@@ -1268,6 +1277,17 @@ class MainWindow(QMainWindow):
             coll.insert(s)
         except Exception:  # noqa: BLE001
             pass
+        # 网盘提取注入器：hook XHR/fetch 收集文件直链（v1.7.2）
+        try:
+            s = QWebEngineScript()
+            s.setName("sb-netdisk-inject")
+            s.setSourceCode(netdisk.INJECT_JS)
+            s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+            s.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+            s.setRunsOnSubFrames(False)
+            coll.insert(s)
+        except Exception:  # noqa: BLE001
+            pass
         for ext in extensions.EXTENSIONS:
             if ext["kind"] != "style" or ext["id"] not in settings.ENABLED_EXTENSIONS:
                 continue
@@ -1433,10 +1453,85 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
 
+    # ---------------- 会话 cookie 累积（网盘提取扩展用） ----------------
+    def _on_cookie_added(self, cookie):
+        try:
+            dom = (cookie.domain() or "").lstrip(".").lower()
+            if not dom:
+                return
+            jar = self._cookie_jar.setdefault(dom, [])
+            jar[:] = [c for c in jar
+                      if not (bytes(c.name()) == bytes(cookie.name())
+                              and c.path() == cookie.path())]
+            jar.append(cookie)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _cookies_for_url(self, url: str) -> str:
+        """取当前域（含父域）累积的 cookie，拼成 `k=v; ...` 串"""
+        try:
+            host = QUrl(url).host().lower()
+        except Exception:  # noqa: BLE001
+            host = ""
+        seen, lines = set(), []
+        for dom, jars in self._cookie_jar.items():
+            if host != dom and not host.endswith("." + dom):
+                continue
+            for c in jars:
+                key = (bytes(c.name()), c.path())
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    name = bytes(c.name()).decode("utf-8", "replace")
+                    val = bytes(c.value()).decode("utf-8", "replace")
+                except Exception:  # noqa: BLE001
+                    continue
+                lines.append(f"{name}={val}")
+        return "; ".join(lines)
+
+    def _run_netdisk_extract(self, view):
+        """网盘提取：读页面抓到的直链 + 本地累积的 cookie，弹结果面板"""
+        try:
+            url = view.url().toString()
+        except Exception:  # noqa: BLE001
+            url = ""
+
+        def _on_drain(raw):
+            items = netdisk.drain_items(raw)
+            links, js_cookies = [], []
+            for it in items:
+                if "url" in it and it.get("url"):
+                    links.append({"name": it.get("name", ""), "url": it["url"]})
+                if it.get("cookie"):
+                    js_cookies.append(it["cookie"])
+            # 直链按 URL 去重
+            seen, uniq = set(), []
+            for lk in links:
+                if lk["url"] in seen:
+                    continue
+                seen.add(lk["url"])
+                uniq.append(lk)
+            cookie_str = self._cookies_for_url(url)
+            if not cookie_str and js_cookies:
+                cookie_str = "; ".join(dict.fromkeys(
+                    [x for x in "; ".join(js_cookies).split("; ") if x]))
+            host = QUrl(url).host() if url else ""
+            dlg = NetDiskDialog(host, uniq, cookie_str, self)
+            dlg.exec()
+
+        try:
+            view.page().runJavaScript(netdisk.DRAIN_JS, _on_drain)
+        except Exception:  # noqa: BLE001
+            self.statusBar().showMessage("网盘提取：当前页面暂不可用", 4000)
+
     def _run_extension_action(self, ext_id):
-        """执行动作型扩展：网页截图 / 划词翻译"""
+        """执行动作型扩展：网页截图 / 划词翻译 / 网盘提取"""
         view = self.current_view()
         if view is None:
+            return
+        if ext_id == "netdisk":
+            self._run_netdisk_extract(view)
             return
         if ext_id == "screenshot":
             os.makedirs(settings.DOWNLOADS_DIR, exist_ok=True)

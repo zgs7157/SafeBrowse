@@ -85,6 +85,14 @@ nav, aside, .sidebar, .side-bar, .comment-area, .related-posts,
         "kind": "action",
         "default": False,
     },
+    {
+        "id": "netdisk",
+        "name": "网盘链接提取",
+        "ref": "对标网盘下载助手 / 直链嗅探",
+        "desc": "在网盘页抓取文件下载直链与当前会话 Cookie，结果面板可复制链接、新标签打开直链或导出 Cookie 文本（仅本机展示，不外传）",
+        "kind": "action",
+        "default": False,
+    },
 ]
 
 EXTENSION_MAP = {e["id"]: e for e in EXTENSIONS}

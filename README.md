@@ -195,6 +195,12 @@ python tests\selftest.py
 | 阅读模式 | Reader View / Just Read | 正文限宽 780px 居中、字号 17px，隐藏侧栏与推荐区 |
 | 网页截图 | Full Page Screenshot | 当前页面可见区域存成 PNG，落在下载目录 |
 | 划词翻译 | Translator / 翻译器 | 选中文字后一键在百度翻译打开译文 |
+| 网盘链接提取 | 网盘下载助手 / 直链嗅探 | 抓取网盘页文件下载直链与当前会话 Cookie，面板内可复制链接、新标签打开或导出 Cookie 文本 |
+
+**网盘链接提取**：在百度网盘、阿里云盘、夸克网盘等页面（通用规则也适用于其他站点），
+注入脚本 hook XHR / fetch 与页面媒体/链接，收集文件直链；点扩展库里的「执行」弹出结果面板，
+上半区是抓到的直链（可复制、可新标签打开），下半区是当前域 Cookie（可复制、可导出成本地文本）。
+Cookie 属登录凭据，**只在本机展示 / 复制 / 导出，不向任何远端上传**；请勿把 Cookie 粘贴到不可信站点。
 
 **为什么不是直接装 Edge 的 `.crx` 扩展？**
 QtWebEngine 6.11 的扩展管理器（`QWebEngineExtensionManager`）能安装、能启用 ManifestV3

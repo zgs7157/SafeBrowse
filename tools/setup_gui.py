@@ -17,7 +17,7 @@ from tkinter import ttk, filedialog, messagebox
 
 APP_NAME = "SafeBrowse"
 APP_TITLE = "SafeBrowse - 沙箱防护浏览器"
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SafeBrowse"
 
 

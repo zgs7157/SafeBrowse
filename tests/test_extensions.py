@@ -131,7 +131,7 @@ check(cfg.get("enabled_extensions") == ["adblock", "reading"],
 
 # 5) 扩展定义完整性
 from browser import extensions  # noqa: E402
-check(len(extensions.EXTENSIONS) == 6, f"扩展数量={len(extensions.EXTENSIONS)}")
+check(len(extensions.EXTENSIONS) == 7, f"扩展数量={len(extensions.EXTENSIONS)}")
 for e in extensions.EXTENSIONS:
     if e["kind"] == "style":
         check("{" in extensions.style_script(e) and "sb-ext-" in extensions.style_script(e),
