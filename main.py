@@ -199,11 +199,20 @@ def main():
     _ensure_watchdog()
 
     from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: F401  初始化引擎
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
     from browser.app import MainWindow
 
     app = QApplication(sys.argv)
     app.setApplicationName("SafeBrowse")
+    # 图标：源码运行读项目 assets；打包后资源在 _internal（sys._MEIPASS），
+    # 兜底再找 exe 旁 assets
+    _resource_root = getattr(sys, "_MEIPASS", settings.PROJECT_ROOT)
+    ico_path = os.path.join(_resource_root, "assets", "app.ico")
+    if not os.path.exists(ico_path):
+        ico_path = os.path.join(settings.PROJECT_ROOT, "assets", "app.ico")
+    if os.path.exists(ico_path):
+        app.setWindowIcon(QIcon(ico_path))
     win = MainWindow()
     win.show()
     return app.exec()
