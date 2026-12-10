@@ -18,7 +18,8 @@ from PySide6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEnginePage,
                                      QWebEngineSettings)
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
-from browser import extensions, netdisk, network_status, settings, store_inject, ui
+from browser import (extensions, netdisk, network_status, settings,
+                    store_inject, ui, video_fallback)
 from browser.extension_dialog import VERDICT_STYLE, ExtensionDialog
 from browser.netdisk_dialog import NetDiskDialog
 from browser.settings_dialog import SettingsDialog
@@ -285,6 +286,7 @@ class MainWindow(QMainWindow):
 
         self._blocked_count = 0
         self._suspicious_count = 0
+        self._vf_tick = 0
 
         # Google 情报：信号回主线程 + 按配置启动同步
         self.gsb_status_signal.connect(self._apply_gsb_status)
@@ -1288,6 +1290,17 @@ class MainWindow(QMainWindow):
             coll.insert(s)
         except Exception:  # noqa: BLE001
             pass
+        # H.264 不可解兜底：视频报错/mp4 源时提示并可外部打开（v1.7.3）
+        try:
+            s = QWebEngineScript()
+            s.setName("sb-video-fallback")
+            s.setSourceCode(video_fallback.INJECT_JS)
+            s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+            s.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+            s.setRunsOnSubFrames(False)
+            coll.insert(s)
+        except Exception:  # noqa: BLE001
+            pass
         for ext in extensions.EXTENSIONS:
             if ext["kind"] != "style" or ext["id"] not in settings.ENABLED_EXTENSIONS:
                 continue
@@ -1594,6 +1607,10 @@ class MainWindow(QMainWindow):
 
     def _check_network(self):
         """每秒检查当前标签页：耗时长或进度停滞 -> 提示"""
+        # 顺带每 3 秒 drain 一次视频兜底的外部打开请求（低频，避免高频 JS 调用）
+        self._vf_tick = getattr(self, "_vf_tick", 0) + 1
+        if self._vf_tick % 3 == 0:
+            self._drain_video_fallback()
         view = self.current_view()
         st = self._net_state.get(id(view)) if view is not None else None
         if not st or not st.get("loading"):
@@ -1602,6 +1619,22 @@ class MainWindow(QMainWindow):
         stalled = time.time() - st["last"]
         state = network_status.judge(elapsed, stalled)
         self._set_net_display(state, st["pct"], elapsed, stalled)
+
+    def _drain_video_fallback(self):
+        """读取注入脚本写入的外部打开请求；命中则用系统默认浏览器打开当前页"""
+        view = self.current_view()
+        if view is None:
+            return
+
+        def _on_drain(raw):
+            url = video_fallback.external_url(raw)
+            if url:
+                QDesktopServices.openUrl(QUrl(url))
+
+        try:
+            view.page().runJavaScript(video_fallback.DRAIN_JS, _on_drain)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _set_net_display(self, state, percent=0, elapsed=0.0, stalled_for=0.0):
         self._net_current = {"state": state, "elapsed": elapsed,
