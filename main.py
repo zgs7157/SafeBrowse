@@ -198,7 +198,13 @@ def main():
 
     _ensure_watchdog()
 
-    from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: F401  初始化引擎
+    # WebView2 内核要求主线程是 STA，且必须在 CLR / QApplication 之前设定
+    from browser import wv2  # noqa: E402
+    wv2.ensure_sta()
+    _use_wv2 = wv2.available()
+
+    if not _use_wv2:
+        from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: F401  初始化引擎
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
     from browser.app import MainWindow

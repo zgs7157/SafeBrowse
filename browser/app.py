@@ -19,7 +19,7 @@ from PySide6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEnginePage,
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
 from browser import (extensions, netdisk, network_status, settings,
-                    store_inject, ui, video_fallback)
+                    store_inject, ui, video_fallback, wv2)
 from browser.extension_dialog import VERDICT_STYLE, ExtensionDialog
 from browser.netdisk_dialog import NetDiskDialog
 from browser.settings_dialog import SettingsDialog
@@ -28,6 +28,9 @@ from shield import (dnsguard, feeds, gsb_sync, quarantine, rules, safebrowsing,
                     vision_guard)
 
 FORCE_FRAGMENT = "#__safebrowse_force__"
+
+# 渲染内核：Edge WebView2（自带 H.264/AAC）优先，不可用时回退 QtWebEngine
+USE_WV2 = wv2.available()
 
 # 商店注入器 → 宿主：把页面上的待办队列读空（读完即清，避免重复导入）
 # DOM 节点是主通道（跨 JS 世界共享），window 变量作兼容备用
@@ -141,8 +144,8 @@ class SafePage(QWebEnginePage):
         QTimer.singleShot(0, lambda: self.setHtml(html, QUrl("safe-browse://blocked/")))
 
 
-class SafeWebView(QWebEngineView):
-    """带安全页面的视图；target=_blank 新窗口 -> 新标签页"""
+class QtSafeView(QWebEngineView):
+    """带安全页面的视图；target=_blank 新窗口 -> 新标签页（QtWebEngine 回退内核）"""
 
     def __init__(self, detector, window, profile):
         super().__init__()
@@ -203,6 +206,103 @@ class SafeWebView(QWebEngineView):
         menu.exec(event.globalPos())
 
 
+class Wv2SafeView(wv2.Wv2View):
+    """WebView2 内核的安全视图：导航拦截 + 自绘右键菜单 + 下载检疫。
+
+    与 QtSafeView 行为对齐：命中威胁改跳警告页/封禁页，「仍然访问」走
+    FORCE_FRAGMENT 一次性放行；新窗口一律新开标签页。
+    """
+
+    def __init__(self, detector, window, profile=None):
+        super().__init__()
+        self._detector = detector
+        self._window = window
+        self._force_once = None
+        self.last_result = None
+        self.set_blocker(self._guard_navigation)
+        self.set_resource_filter(self._allow_resource)
+        self.newWindowRequested.connect(self._window.add_new_tab)
+        self.downloadRequested.connect(self._window._on_wv2_download)
+        self.rendererFailed.connect(
+            lambda kind, code: self._window.on_render_killed(kind, code))
+        self.contextMenuRequested.connect(self._show_context_menu)
+        self.add_init_script(wv2.CONTEXT_MENU_JS, at_document_ready=False)
+
+    # ---------- 威胁拦截 ----------
+    def _guard_navigation(self, url_str):
+        """返回 (blocked, html, pseudo_url)。"""
+        if self._force_once and url_str.startswith(self._force_once):
+            self._force_once = None
+            return False, "", ""
+
+        if FORCE_FRAGMENT in url_str:
+            real = url_str.replace(FORCE_FRAGMENT, "")
+            self._force_once = real
+            QTimer.singleShot(0, lambda: self.load(QUrl(real)))
+            return True, "", ""
+
+        result = self._detector.check_url(url_str)
+        self.last_result = result
+        if result.level >= 2:
+            self._window.on_blocked(url_str, result)
+            if result.category in ("adult", "gamble", "live", "dns", "blob"):
+                html = ui.banned_page_html(url_str, result.domain, result.reason,
+                                           kind=result.category)
+            else:
+                html = ui.warning_page_html(url_str, result.domain, result.reason,
+                                            result.category, result.score, "危险")
+            return True, html, "safe-browse://blocked/"
+        if result.level == 1:
+            self._window.notify_suspicious(url_str, result)
+        return False, "", ""
+
+    @staticmethod
+    def _allow_resource(_url, _is_main):
+        # 子资源暂不逐条拦截：域名黑名单已在导航层生效，避免误伤正常站点资源
+        return True
+
+    # ---------- 右键菜单 ----------
+    def _show_context_menu(self, pos, link):
+        menu = QMenu(self)
+        a_back = menu.addAction("后退")
+        a_back.setEnabled(self.can_back())
+        a_back.triggered.connect(lambda *_: self.back())
+
+        a_fwd = menu.addAction("前进")
+        a_fwd.setEnabled(self.can_forward())
+        a_fwd.triggered.connect(lambda *_: self.forward())
+
+        a_reload = menu.addAction("刷新")
+        a_reload.triggered.connect(lambda *_: self.reload())
+
+        menu.addSeparator()
+
+        if link:
+            a_copy = menu.addAction("复制链接地址")
+            a_copy.triggered.connect(
+                lambda *_: QApplication.clipboard().setText(link))
+            a_open = menu.addAction("在外部浏览器打开")
+            a_open.triggered.connect(
+                lambda *_: QDesktopServices.openUrl(QUrl(link)))
+
+        menu.addSeparator()
+        a_dev = menu.addAction("开发者工具")
+        a_dev.triggered.connect(lambda *_: self.open_devtools())
+        menu.exec(pos)
+
+    # ---------- 其它 ----------
+    def navigate_start(self):
+        self.setHtml(ui.start_page_html(settings.SEARCH_URL),
+                     QUrl("safe-browse://start/"))
+
+    def contextMenuEvent(self, event):
+        # 右键由页面脚本 postMessage 回来触发，这里不重复处理
+        event.ignore()
+
+
+SafeWebView = Wv2SafeView if USE_WV2 else QtSafeView
+
+
 class MainWindow(QMainWindow):
 
     # 情报同步在后台线程跑，用信号把结果送回主线程再动界面
@@ -244,6 +344,7 @@ class MainWindow(QMainWindow):
         self._vision_banned = set()   # 已被内容管控封杀的域名（避免重复上报）
         self._dns_last = {}           # host -> 最近一次 DNS 核验结果（v1.6.5）
         self._vision_ignored = set()  # 受保护平台命中但已忽略的域名（避免刷日志）
+        self._vision_thumb = {}       # id(view) -> (rgb, w, h) 上一轮抓帧缓存
         self._store_busy = set()      # 正在下载的商店扩展 id（v1.6.6）
         self._store_polling = False   # 队列轮询是否在飞行中
 
@@ -303,6 +404,10 @@ class MainWindow(QMainWindow):
     # ---------------- 初始化 ----------------
     def _make_profile(self):
         os.makedirs(settings.PROFILE_DIR, exist_ok=True)
+        if USE_WV2:
+            # WebView2 用自有用户数据目录（见 browser/wv2.py），不再建 Qt profile
+            self.profile = None
+            return
         self.profile = QWebEngineProfile("SafeBrowseProfile", self)
         self.profile.setCachePath(os.path.join(settings.PROFILE_DIR, "Cache"))
         self.profile.setPersistentStoragePath(
@@ -427,7 +532,7 @@ class MainWindow(QMainWindow):
     # ---------------- 开发者工具 ----------------
     def ensure_devtools(self, view):
         """把视图页面挂到复用的 DevTools page（不弹窗，供「检查元素」用）"""
-        if view is None:
+        if view is None or USE_WV2:
             return
         if self._devtools_dlg is None:
             dlg = QDialog(self)
@@ -443,6 +548,12 @@ class MainWindow(QMainWindow):
 
     def open_devtools(self, view):
         """打开 DevTools 弹窗并绑定到指定视图"""
+        if USE_WV2:
+            try:
+                view.open_devtools()
+            except Exception:  # noqa: BLE001
+                pass
+            return
         self.ensure_devtools(view)
         host = view.url().host() or "about:blank"
         self._devtools_dlg.setWindowTitle(f"开发者工具 - {host}")
@@ -455,6 +566,8 @@ class MainWindow(QMainWindow):
 
     def _add_tab(self, url: QUrl = None) -> SafeWebView:
         view = SafeWebView(self.detector, self, self.profile)
+        if USE_WV2:
+            self._apply_init_scripts(view)
         index = self.tabs.addTab(view, "新标签")
         self.tabs.setCurrentIndex(index)
         view.titleChanged.connect(lambda t, v=view: self._update_tab_title(v, t))
@@ -475,6 +588,11 @@ class MainWindow(QMainWindow):
             self._add_tab()          # 保留至少一个标签
         w = self.tabs.widget(index)
         self.tabs.removeTab(index)
+        if hasattr(w, "dispose"):
+            try:
+                w.dispose()
+            except Exception:  # noqa: BLE001
+                pass
         w.deleteLater()
         self._update_tab_buttons()
 
@@ -989,6 +1107,32 @@ class MainWindow(QMainWindow):
             return ""
 
     @staticmethod
+    def _pix_to_rgb(pix, w=96, h=54):
+        """QPixmap -> 96×54 RGB888 字节串（守卫进程按肤色统计用）"""
+        try:
+            if pix is None or pix.isNull():
+                return b"", 0, 0
+            img = pix.toImage().scaled(w, h, Qt.IgnoreAspectRatio,
+                                       Qt.SmoothTransformation)
+            img = img.convertToFormat(QImage.Format.Format_RGB888)
+            row = w * 3
+            buf = bytearray()
+            for y in range(h):
+                buf += bytes(img.scanLine(y)[:row])
+            return bytes(buf), w, h
+        except Exception:  # noqa: BLE001
+            return b"", 0, 0
+
+    def _capture_thumb_async(self, view):
+        """异步抓一帧，结果留给下一轮判定用（WebView2）"""
+        def done(pix):
+            self._vision_thumb[id(view)] = self._pix_to_rgb(pix)
+        try:
+            view.capture_async(done)
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
     def _grab_thumb(view, w=96, h=54):
         """把当前页画面缩成 96×54 的 RGB888，供守卫进程统计肤色"""
         try:
@@ -1033,7 +1177,12 @@ class MainWindow(QMainWindow):
         else:
             text_len, frames, blob_doc, img_count = None, None, False, 0
         title = view.title() or ""
-        rgb, w, h = self._grab_thumb(view)
+        if USE_WV2:
+            # 抓帧走「上一轮缓存 + 本轮异步拉取」，避免每 2 秒卡住主线程
+            rgb, w, h = self._vision_thumb.get(id(view), (b"", 0, 0))
+            self._capture_thumb_async(view)
+        else:
+            rgb, w, h = self._grab_thumb(view)
         try:
             view.page().runJavaScript(
                 "(document.body?document.body.innerText:'').slice(0,6000)",
@@ -1226,6 +1375,17 @@ class MainWindow(QMainWindow):
     # ---------------- 浏览偏好（脚本 / 图片 / 缩放） ----------------
     def _apply_view_prefs(self, view):
         """把脚本、图片、缩放偏好应用到单个标签页"""
+        if USE_WV2:
+            try:
+                view.setZoomFactor(settings.PAGE_ZOOM)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                view.set_web_prefs(js_enabled=bool(settings.ENABLE_JS),
+                                   images_enabled=bool(settings.ENABLE_IMAGES))
+            except Exception:  # noqa: BLE001
+                pass
+            return
         try:
             st = view.page().settings()
             st.setAttribute(
@@ -1256,7 +1416,14 @@ class MainWindow(QMainWindow):
 
     # ---------------- 扩展库（内置注入式扩展） ----------------
     def _setup_extension_scripts(self):
-        """启用中的样式类扩展 -> profile 常驻脚本（新页面自动注入）"""
+        """启用中的样式类扩展 -> 常驻脚本（新页面自动注入）"""
+        if USE_WV2:
+            self._init_scripts = self._wv2_scripts()
+            for i in range(self.tabs.count()):
+                w = self.tabs.widget(i)
+                if isinstance(w, wv2.Wv2View):
+                    self._apply_init_scripts(w)
+            return
         try:
             coll = self.profile.scripts()
         except Exception:  # noqa: BLE001
@@ -1331,6 +1498,27 @@ class MainWindow(QMainWindow):
                 coll.insert(s)
         except Exception:  # noqa: BLE001
             pass
+
+    def _wv2_scripts(self):
+        """WebView2 常驻注入脚本清单 [(source, at_document_ready)]"""
+        items = [(store_inject.INJECT_JS, True), (netdisk.INJECT_JS, True)]
+        for ext in extensions.EXTENSIONS:
+            if ext["kind"] == "style" and ext["id"] in settings.ENABLED_EXTENSIONS:
+                items.append((extensions.style_script(ext), True))
+        try:
+            from browser import porter
+            for _name, src, run_at in porter.build_all_scripts():
+                items.append((src, run_at != "start"))
+        except Exception:  # noqa: BLE001
+            pass
+        return items
+
+    def _apply_init_scripts(self, view):
+        for src, ready in getattr(self, "_init_scripts", []):
+            try:
+                view.add_init_script(src, at_document_ready=ready)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _apply_extensions(self):
         """设置变更后：重建常驻脚本，并立刻作用于已打开的标签页"""
@@ -1482,6 +1670,15 @@ class MainWindow(QMainWindow):
 
     def _cookies_for_url(self, url: str) -> str:
         """取当前域（含父域）累积的 cookie，拼成 `k=v; ...` 串"""
+        if USE_WV2:
+            view = self.current_view()
+            pairs = []
+            try:
+                for c in view.cookies_for(url):
+                    pairs.append(f"{c['name']}={c['value']}")
+            except Exception:  # noqa: BLE001
+                pass
+            return "; ".join(pairs)
         try:
             host = QUrl(url).host().lower()
         except Exception:  # noqa: BLE001
@@ -1676,6 +1873,8 @@ class MainWindow(QMainWindow):
     # ---------------- 页面性能档位 ----------------
     def _setup_perf_script(self):
         """流畅优先 -> profile 常驻 CSS 注入（sb-perf- 前缀，与扩展脚本互不干扰）"""
+        if USE_WV2:
+            return
         try:
             coll = self.profile.scripts()
         except Exception:  # noqa: BLE001
@@ -1770,6 +1969,74 @@ class MainWindow(QMainWindow):
             f"拦截 {self._blocked_count} · 可疑 {self._suspicious_count}")
 
     # ---------------- 下载检疫 ----------------
+    def _on_wv2_download(self, args):
+        """WebView2 下载：沿用同一套检疫规则，落地到隔离区"""
+        try:
+            op = args.DownloadOperation
+        except Exception:  # noqa: BLE001
+            return
+        try:
+            url = str(op.Uri)
+            name = os.path.basename(str(args.ResultFilePath or "")) or "download"
+        except Exception:  # noqa: BLE001
+            url, name = "", "download"
+        action, reason = self.detector.check_download(url, name)
+
+        if action == "block":
+            try:
+                args.Cancel = True
+            except Exception:  # noqa: BLE001
+                pass
+            self.status_label.setText(f"已阻止下载：{name}")
+            QMessageBox.warning(self, "下载被拦截", f"{reason}\n\n来源：{url}")
+            return
+
+        os.makedirs(settings.QUARANTINE_DIR, exist_ok=True)
+        dest = os.path.join(settings.QUARANTINE_DIR, name)
+        if os.path.exists(dest):
+            base, ext = os.path.splitext(name)
+            idx = 1
+            while os.path.exists(dest):
+                dest = os.path.join(settings.QUARANTINE_DIR, f"{base} ({idx}){ext}")
+                idx += 1
+        try:
+            args.ResultFilePath = dest
+        except Exception as exc:  # noqa: BLE001
+            self.status_label.setText(f"隔离区路径设置失败，已取消下载：{exc}")
+            try:
+                args.Cancel = True
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        self.status_label.setText(f"文件已进入隔离区扫描：{name}")
+
+        def poll():
+            try:
+                st = str(op.State)
+            except Exception:  # noqa: BLE001
+                return
+            if "Completed" in st:
+                self._quarantine_done(dest, url)
+            elif "Interrupted" in st:
+                self.status_label.setText(f"下载中断：{name}")
+            else:
+                QTimer.singleShot(500, poll)
+
+        QTimer.singleShot(500, poll)
+
+    def _quarantine_done(self, path, source=""):
+        """下载完成后的检疫判定（两种内核共用）"""
+        action, target = quarantine.quarantine_file(path, source)
+        if action == "blocked":
+            self._blocked_count += 1
+            self._update_counts()
+            QMessageBox.warning(
+                self, "检疫结果：已封锁",
+                f"文件含威胁特征，已封锁在隔离区：\n{target}\n\n"
+                f"（文件已加 .blocked 后缀并设为只读）")
+        else:
+            self.status_label.setText(f"检疫通过，已放行：{target}")
+
     def _on_download_requested(self, download):
         url = download.url().toString()
         name = download.suggestedFileName() or "download"
@@ -1793,19 +2060,7 @@ class MainWindow(QMainWindow):
     def _on_download_state(self, download, state, source=""):
         try:
             if state == QWebEngineDownloadRequest.DownloadState.DownloadCompleted:
-                path = download.path()
-                action, target = quarantine.quarantine_file(path, source)
-                if action == "blocked":
-                    self._blocked_count += 1
-                    self._update_counts()
-                    QMessageBox.warning(
-                        self, "检疫结果：已封锁",
-                        f"文件含威胁特征，已封锁在隔离区：\n{target}\n\n"
-                        f"（文件已加 .blocked 后缀并设为只读）")
-                else:
-                    # 放行不弹窗：正常装软件的场景天天有，弹一次烦一次。
-                    # 结果写在状态栏，想看细节翻 logs\incidents\quarantine.log.jsonl
-                    self.status_label.setText(f"检疫通过，已放行：{target}")
+                self._quarantine_done(download.path(), source)
         except Exception as e:  # noqa: BLE001
             self.status_label.setText(f"下载检疫异常：{e}")
 
