@@ -133,6 +133,10 @@ class ExtensionDialog(QDialog):
         btn_store = QPushButton("浏览 Edge 加载项商店")
         btn_store.clicked.connect(self._open_store)
         bottom.addWidget(btn_store)
+        btn_us = QPushButton("🐒 用户脚本（油猴兼容）")
+        btn_us.setToolTip("导入 .user.js，由 SafeBrowse 自己注入，不用装油猴扩展")
+        btn_us.clicked.connect(self._open_userscripts)
+        bottom.addWidget(btn_us)
         bottom.addStretch(1)
         btn_cancel = QPushButton("取消")
         btn_cancel.clicked.connect(self.reject)
@@ -259,5 +263,12 @@ class ExtensionDialog(QDialog):
             return
         w._add_tab(QUrl("https://microsoftedge.microsoft.com/addons/?hl=zh-CN"))
         self.accept()
+
+    def _open_userscripts(self):
+        w = self.parent()
+        if w is None or not hasattr(w, "_open_userscripts"):
+            return
+        self.accept()
+        w._open_userscripts()
 
 

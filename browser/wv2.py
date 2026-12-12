@@ -296,6 +296,7 @@ class Wv2View(QWidget):
         self._nav_blocker = None      # func(url_str) -> (blocked: bool, html, reason)
         self._resource_filter = None  # func(url_str, is_main) -> bool (True=放行)
         self._progress_value = 0
+        self._init_ids = {}           # key -> WebView2 注入脚本 id（幂等替换用）
         self.wv_settings = WvSettings()
         self._page = Wv2Page(self)
         self.setAttribute(Qt.WA_NativeWindow, True)
@@ -614,17 +615,37 @@ class Wv2View(QWidget):
 
         QTimer.singleShot(15, poll)
 
-    def add_init_script(self, source, at_document_ready=True):
-        """常驻注入脚本；DocumentReady 用 DOMContentLoaded 包一层。"""
+    def add_init_script(self, source, at_document_ready=True, key=None):
+        """常驻注入脚本；DocumentReady 用 DOMContentLoaded 包一层。
+
+        key 给了就做幂等替换：同一 key 重复注册会先把旧的那条从内核里摘掉
+        （用户脚本改一次就得重编一段，不摘会越叠越多、同一脚本跑多遍）。
+        """
+        if not source:
+            return None
         code = str(source)
         if at_document_ready:
             code = ("(function(){function _r(){%s}if(document.readyState"
                     "==='loading'){document.addEventListener('DOMContentLoaded',_r);}"
                     "else{_r();}})();" % code)
         try:
-            self._core.AddScriptToExecuteOnDocumentCreatedAsync(code)
+            if key:
+                old = self._init_ids.get(key)
+                if old:
+                    try:
+                        self._core.RemoveScriptToExecuteOnDocumentCreated(old)
+                    except Exception:  # noqa: BLE001
+                        pass
+            task = self._core.AddScriptToExecuteOnDocumentCreatedAsync(code)
+            if key:
+                try:
+                    sid = wait_task(task, 5.0)
+                    self._init_ids[key] = str(sid)
+                except Exception:  # noqa: BLE001
+                    pass
+            return True
         except Exception:  # noqa: BLE001
-            pass
+            return None
 
     def open_devtools(self):
         try:

@@ -246,6 +246,35 @@ QtWebEngine 6.11 的扩展管理器（`QWebEngineExtensionManager`）能安装�
 
 安全提示：**导入的扩展包里的 JS 会在你的浏览器里真实执行**，只导入你信得过的来源。
 
+### 7.2 内置用户脚本引擎（v1.8.2，油猴兼容）
+
+不用去 Edge 商店装 Tampermonkey：`.user.js` 由 SafeBrowse 自己解析、自己匹配、自己注入。
+
+| 项目 | 说明 |
+|---|---|
+| 入口 | 工具栏「🐒脚本」，或扩展库底部「🐒 用户脚本（油猴兼容）」 |
+| 存放 | `data\userscripts\`，元数据在同目录 `index.json`，直接拷 `.user.js` 进来也能收编 |
+| 元数据 | `@name @namespace @version @description @match @include @exclude @run-at @grant` |
+| 注入时机 | `document-start` 走内核的 document-created 注入；`document-end` / `document-idle` 挂 DOMContentLoaded |
+| GM API | `GM_setValue/getValue/deleteValue/listValues`、`GM_addStyle`、`GM_log`、`GM_info`、`GM_openInTab`、`GM_notification`、`GM_xmlhttpRequest`、`GM_registerMenuCommand`，同时给新版 `GM.setValue` 风格对象 |
+| 安装捷径 | 在 GreasyFork 点「安装此脚本」，`.user.js` 下载会被接管成安装，不落隔离区 |
+
+实现上不是把油猴扩展塞进内核（它依赖 `chrome.tabs` / `chrome.downloads` / `nativeMessaging`
+一大堆 WebView2 未必给的 API，装进来只能跑一半），而是宿主侧引擎：把所有启用脚本编成一段
+自匹配代码，用 `AddScriptToExecuteOnDocumentCreated` 在页面脚本之前注入，
+`window.__sbxUSRan` 保证一个文档只跑一次。脚本报错记在 `window.__sbxUserScriptErrors`，
+对话框里的「查看运行错误」直接读。
+
+已知边界：
+
+- `@require` / `@resource` 不加载外部依赖（UI 里会用橙色标出来），需要作者的内联版；
+- GM 存储落在页面 `localStorage`，因此**按域名隔离**，与油猴的跨站共享不同；
+- `GM_xmlhttpRequest` 跑在页面上下文，跨域仍受 CORS 约束；
+- 不支持 `@run-at context-menu`、`@sandbox`、脚本自动更新。
+
+安全提示：用户脚本拥有页面级权限，只装你信得过的脚本；导入前可以打开
+`data\userscripts\*.user.js` 看源码。
+
 ---
 
 ## 八、日志与事件记录

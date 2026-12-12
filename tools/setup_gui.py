@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 SafeBrowse 安装程序
-功能：自定义安装路径 / 复制程序 / 桌面+开始菜单快捷方式 / 注册卸载
+功能：自定义安装路径 / 复制程序 / 注册卸载（不建快捷方式）
 模式：GUI 安装（默认）；--install-to <path> 静默安装；--uninstall 静默卸载
 """
 import os
@@ -17,7 +17,7 @@ from tkinter import ttk, filedialog, messagebox
 
 APP_NAME = "SafeBrowse"
 APP_TITLE = "SafeBrowse - 沙箱防护浏览器"
-VERSION = "1.8.1"
+VERSION = "1.8.2"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SafeBrowse"
 
 
@@ -84,19 +84,11 @@ def create_shortcut(lnk_path, target, workdir, desc):
 
 
 def make_shortcuts(install_dir):
-    exe = os.path.join(install_dir, "SafeBrowse.exe")
-    desktop = shell_folder("Desktop")
-    created = []
-    lnk_desktop = os.path.join(desktop, APP_NAME + ".lnk")
-    if create_shortcut(lnk_desktop, exe, install_dir, APP_TITLE):
-        created.append(lnk_desktop)
-    start_menu = os.path.join(
-        os.environ.get("APPDATA", ""), "Microsoft", "Windows",
-        "Start Menu", "Programs")
-    lnk_start = os.path.join(start_menu, APP_NAME + ".lnk")
-    if create_shortcut(lnk_start, exe, install_dir, APP_TITLE):
-        created.append(lnk_start)
-    return created
+    """不建任何快捷方式（按用户要求：桌面、开始菜单都不留 lnk）
+
+    安装完直接去安装目录双击 SafeBrowse.exe；卸载注册表里的入口照旧。
+    """
+    return []
 
 
 def remove_shortcuts():
@@ -201,14 +193,25 @@ def install_to(target, progress=None, stop=None):
     if not copy_tree(src, target, progress=progress, stop=stop,
                      skip_existing=PRESERVE_ON_UPGRADE):
         return False, "安装被取消"
-    # 复制卸载器（安装程序自身）到安装目录
-    try:
-        shutil.copy2(sys.executable, os.path.join(target, "SafeBrowseSetup.exe"))
-    except OSError as e:
-        log(f"复制卸载器失败: {e}")
+    # 复制卸载器（安装程序自身）到安装目录；旧版本可能还占着文件，重试几次
+    unins = os.path.join(target, "SafeBrowseSetup.exe")
+    last_err = None
+    for _attempt in range(4):
+        try:
+            if os.path.exists(unins):
+                os.remove(unins)
+            shutil.copy2(sys.executable, unins)
+            last_err = None
+            break
+        except OSError as e:
+            last_err = e
+            time.sleep(0.8)
+    if last_err is not None:
+        log(f"复制卸载器失败: {last_err}")
     lnks = make_shortcuts(target)
     ok_reg = write_uninstall_reg(target)
-    return True, f"安装完成，已创建 {len(lnks)} 个快捷方式" + ("" if ok_reg else "（卸载注册失败）")
+    return True, "安装完成，可直接在安装目录运行 SafeBrowse.exe（未创建任何快捷方式）" + (
+        "" if ok_reg else "（卸载注册失败）")
 
 
 def uninstall():
@@ -278,7 +281,7 @@ class SetupWindow(tk.Tk):
         tk.Label(self, text=f"安装 {APP_TITLE}", font=("Microsoft YaHei UI", 15, "bold")).pack(anchor="w", **pad)
         tk.Label(self, text=(
             "自带沙箱隔离、威胁拦截、下载检疫与应急熔断的防护浏览器。\n"
-            "安装后可自定义路径，桌面与开始菜单自动创建快捷方式。"),
+            "安装后可自定义路径；不创建桌面/开始菜单快捷方式，装完直接进目录运行。"),
                  justify="left", fg="#333333").pack(anchor="w", **pad)
 
         tk.Label(self, text="安装路径：").pack(anchor="w", padx=16)
@@ -342,7 +345,7 @@ class SetupWindow(tk.Tk):
                     self.progress.config(value=0)
                     self.status_var.set(msg)
                     if ok:
-                        messagebox.showinfo("完成", msg + "\n\n桌面快捷方式已创建，双击即可启动 SafeBrowse。")
+                        messagebox.showinfo("完成", msg + "\n\n进安装目录双击 SafeBrowse.exe 即可启动。")
                         self.destroy()
                     else:
                         messagebox.showerror("安装失败", msg)

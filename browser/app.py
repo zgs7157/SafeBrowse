@@ -19,10 +19,11 @@ from PySide6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEnginePage,
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
 from browser import (extensions, netdisk, network_status, settings,
-                    store_inject, ui, video_fallback, wv2)
+                    store_inject, ui, userscripts, video_fallback, wv2)
 from browser.extension_dialog import VERDICT_STYLE, ExtensionDialog
 from browser.netdisk_dialog import NetDiskDialog
 from browser.settings_dialog import SettingsDialog
+from browser.userscript_dialog import UserScriptDialog
 from shield.detector import ThreatDetector, ThreatResult
 from shield import (dnsguard, feeds, gsb_sync, quarantine, rules, safebrowsing,
                     vision_guard)
@@ -362,6 +363,8 @@ class MainWindow(QMainWindow):
 
         self._make_profile()
         self._build_ui()
+        self._userscript_js = ""
+        self._apply_userscripts()         # 启用的 .user.js -> document-start 注入代码
         self._setup_extension_scripts()   # 启用中的扩展 -> profile 常驻注入脚本
         self._setup_perf_script()         # 流畅优先档位的 CSS 注入
         self._add_tab()          # 起始页
@@ -464,6 +467,10 @@ class MainWindow(QMainWindow):
         act_ext = tb.addAction("🧩扩展")
         act_ext.setToolTip("扩展库：广告拦截 / 深色模式 / 护眼 / 阅读模式 / 截图 / 划词翻译")
         act_ext.triggered.connect(self._open_extensions)
+
+        act_us = tb.addAction("🐒脚本")
+        act_us.setToolTip("用户脚本（油猴兼容）：导入 .user.js，自己按 @match 注入，不用装扩展")
+        act_us.triggered.connect(self._open_userscripts)
 
         # 安全状态指示
         self.shield_label = QLabel(" 安全 ")
@@ -1416,6 +1423,54 @@ class MainWindow(QMainWindow):
                 self._apply_view_prefs(w)
         self._apply_perf_mode()
 
+    # ---------------- 用户脚本（内置油猴兼容引擎，v1.8.2） ----------------
+    def _apply_userscripts(self):
+        """把启用的 .user.js 编成一段 document-start 代码，挂到所有标签页"""
+        try:
+            code = userscripts.bootstrap_js()
+        except Exception as exc:  # noqa: BLE001
+            self.statusBar().showMessage(f"用户脚本编译失败：{exc}", 8000)
+            code = ""
+        self._userscript_js = code
+        if USE_WV2:
+            for i in range(self.tabs.count()):
+                w = self.tabs.widget(i)
+                if isinstance(w, wv2.Wv2View) and w.ready:
+                    try:
+                        w.add_init_script(code, at_document_ready=False,
+                                          key="sbx-userscripts")
+                    except Exception:  # noqa: BLE001
+                        pass
+            return
+        try:
+            coll = self.profile.scripts()
+            for s in list(coll.toList()):
+                if s.name() == "sb-userscripts":
+                    coll.remove(s)
+            if not code:
+                return
+            s = QWebEngineScript()
+            s.setName("sb-userscripts")
+            s.setSourceCode(code)
+            s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+            s.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+            s.setRunsOnSubFrames(True)
+            coll.insert(s)
+        except Exception as exc:  # noqa: BLE001
+            self.statusBar().showMessage(f"用户脚本注入失败：{exc}", 8000)
+
+    def _open_userscripts(self):
+        dlg = UserScriptDialog(self)
+        if dlg.exec():
+            keep = set(dlg.enabled_ids())
+            for it in userscripts.list_scripts():
+                userscripts.set_enabled(it["id"], it["id"] in keep)
+            self._apply_userscripts()
+            st = userscripts.stats()
+            self.statusBar().showMessage(
+                f"用户脚本已应用（启用 {st['enabled']} / 共 {st['total']}），"
+                "已打开的页面刷新后生效", 6000)
+
     # ---------------- 扩展库（内置注入式扩展） ----------------
     def _setup_extension_scripts(self):
         """启用中的样式类扩展 -> 常驻脚本（新页面自动注入）"""
@@ -1520,10 +1575,17 @@ class MainWindow(QMainWindow):
                 view.add_init_script(src, at_document_ready=ready)
             except Exception:  # noqa: BLE001
                 pass
+        code = getattr(self, "_userscript_js", "")
+        if code:
+            try:
+                view.add_init_script(code, at_document_ready=False, key="sbx-userscripts")
+            except Exception:  # noqa: BLE001
+                pass
 
     def _apply_extensions(self):
         """设置变更后：重建常驻脚本，并立刻作用于已打开的标签页"""
         self._setup_extension_scripts()
+        self._apply_userscripts()
         if USE_WV2:
             self._sync_wv2_extensions()
             return
@@ -2068,6 +2130,12 @@ class MainWindow(QMainWindow):
             name = os.path.basename(str(args.ResultFilePath or "")) or "download"
         except Exception:  # noqa: BLE001
             url, name = "", "download"
+
+        # 用户脚本：不走检疫，直接进安装流程（GreasyFork 的「安装此脚本」靠这个）
+        if userscripts.is_userscript_name(name):
+            self._take_userscript_download(args, op, name, url)
+            return
+
         action, reason = self.detector.check_download(url, name)
 
         if action == "block":
@@ -2112,8 +2180,59 @@ class MainWindow(QMainWindow):
 
         QTimer.singleShot(500, poll)
 
+    def _take_userscript_download(self, args, op, name, url):
+        """WebView2 下载的用户脚本：落盘到 _incoming，下完就装"""
+        os.makedirs(userscripts.incoming_dir(), exist_ok=True)
+        dest = os.path.join(userscripts.incoming_dir(), name)
+        try:
+            args.ResultFilePath = dest
+        except Exception as exc:  # noqa: BLE001
+            try:
+                args.Cancel = True
+            except Exception:  # noqa: BLE001
+                pass
+            self.status_label.setText(f"用户脚本落盘路径设置失败：{exc}")
+            return
+        self.status_label.setText(f"检测到用户脚本，正在下载：{name}")
+
+        def poll():
+            try:
+                st = str(op.State)
+            except Exception:  # noqa: BLE001
+                return
+            if "Completed" in st:
+                self._install_userscript_file(dest, url)
+            elif "Interrupted" in st:
+                self.status_label.setText(f"用户脚本下载中断：{name}")
+            else:
+                QTimer.singleShot(400, poll)
+
+        QTimer.singleShot(400, poll)
+
+    def _install_userscript_file(self, path, source=""):
+        """安装一个已落盘的 .user.js，装完立刻生效"""
+        res = userscripts.import_file(path)
+        if not res.get("ok"):
+            QMessageBox.warning(self, "用户脚本安装失败",
+                                str(res.get("error") or "未知错误"))
+            return
+        userscripts.set_enabled(res["id"], True)
+        self._apply_userscripts()
+        tip = ""
+        if res.get("require"):
+            tip = "\n\n⚠ 这个脚本声明了 @require，外部依赖不会加载，功能可能不完整。"
+        QMessageBox.information(
+            self, "用户脚本已安装",
+            f"{res['name']}  v{res['version']}\n匹配规则 {res['matches']} 条\n\n"
+            "已启用，存放在 data\\userscripts。刷新页面后生效；"
+            "要停用或删除，点工具栏「🐒脚本」。" + tip)
+        self.status_label.setText(f"用户脚本已安装：{res['name']} v{res['version']}")
+
     def _quarantine_done(self, path, source=""):
         """下载完成后的检疫判定（两种内核共用）"""
+        if userscripts.is_userscript_name(os.path.basename(path)):
+            self._install_userscript_file(path, source)
+            return
         action, target = quarantine.quarantine_file(path, source)
         if action == "blocked":
             self._blocked_count += 1
@@ -2128,6 +2247,17 @@ class MainWindow(QMainWindow):
     def _on_download_requested(self, download):
         url = download.url().toString()
         name = download.suggestedFileName() or "download"
+
+        if userscripts.is_userscript_name(name):
+            os.makedirs(userscripts.incoming_dir(), exist_ok=True)
+            download.setDownloadDirectory(userscripts.incoming_dir())
+            download.setDownloadFileName(name)
+            download.accept()
+            self.status_label.setText(f"检测到用户脚本，准备安装：{name}")
+            download.stateChanged.connect(
+                lambda st, d=download, u=url: self._on_download_state(d, st, u))
+            return
+
         action, reason = self.detector.check_download(url, name)
 
         if action == "block":
