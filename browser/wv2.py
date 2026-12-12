@@ -177,14 +177,28 @@ def _user_data_dir():
 
 
 def get_environment():
-    """全局共享的 CoreWebView2Environment（同一个用户数据目录）。"""
+    """全局共享的 CoreWebView2Environment（同一个用户数据目录）。
+
+    创建时打开 AreBrowserExtensionsEnabled，否则 Profile.AddBrowserExtensionAsync
+    会直接返回 ERROR_NOT_SUPPORTED（0x80070032）。
+    """
     global _env, _runtime_error
     if _env is not None:
         return _env
     if load_runtime() is None:
         raise RuntimeError("WebView2 运行时不可用: %s" % (_runtime_error or "unknown"))
-    from Microsoft.Web.WebView2.Core import CoreWebView2Environment
-    task = CoreWebView2Environment.CreateAsync(None, _user_data_dir(), None)
+    from Microsoft.Web.WebView2.Core import (CoreWebView2Environment,
+                                             CoreWebView2EnvironmentOptions)
+    opts = None
+    try:
+        opts = CoreWebView2EnvironmentOptions()
+        opts.AreBrowserExtensionsEnabled = True
+    except Exception as exc:  # noqa: BLE001
+        _dbg("env options ext flag failed", exc)
+    if opts is not None:
+        task = CoreWebView2Environment.CreateAsync(None, _user_data_dir(), opts)
+    else:
+        task = CoreWebView2Environment.CreateAsync(None, _user_data_dir(), None)
     _env = wait_task(task, 60)
     return _env
 
@@ -692,6 +706,56 @@ class Wv2View(QWidget):
 
     def grab(self):
         return self.capture_png()
+
+    # ---------- 原生扩展（含后台 service worker） ----------
+    @property
+    def ready(self):
+        return bool(self._ready)
+
+    def profile(self):
+        if self._controller is None:
+            return None
+        try:
+            return self._controller.CoreWebView2.Profile
+        except Exception:  # noqa: BLE001
+            return None
+
+    def list_extensions(self):
+        """已安装扩展：[{id, name, enabled}]（含内核自带的两三个 Edge 组件）"""
+        prof = self.profile()
+        if prof is None:
+            return []
+        items = list(wait_task(prof.GetBrowserExtensionsAsync(), 60))
+        return [{"id": str(e.Id), "name": str(e.Name), "enabled": bool(e.IsEnabled)}
+                for e in items]
+
+    def add_extension(self, path):
+        """安装一个已解包的扩展目录；重复调用等于重装"""
+        prof = self.profile()
+        if prof is None:
+            raise RuntimeError("WebView2 尚未就绪")
+        ext = wait_task(prof.AddBrowserExtensionAsync(os.path.abspath(path)), 90)
+        return {"id": str(ext.Id), "name": str(ext.Name), "enabled": bool(ext.IsEnabled)}
+
+    def set_extension_enabled(self, ext_id, enabled):
+        prof = self.profile()
+        if prof is None:
+            return False
+        for e in list(wait_task(prof.GetBrowserExtensionsAsync(), 60)):
+            if str(e.Id) == str(ext_id):
+                wait_task(e.EnableAsync(bool(enabled)), 60)
+                return True
+        return False
+
+    def remove_extension(self, ext_id):
+        prof = self.profile()
+        if prof is None:
+            return False
+        for e in list(wait_task(prof.GetBrowserExtensionsAsync(), 60)):
+            if str(e.Id) == str(ext_id):
+                wait_task(e.RemoveAsync(), 60)
+                return True
+        return False
 
     # ---------- 几何与焦点 ----------
     def apply_bounds(self):

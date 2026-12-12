@@ -581,6 +581,8 @@ class MainWindow(QMainWindow):
             view.navigate_start()
         self._apply_view_prefs(view)
         self._update_tab_buttons()
+        if USE_WV2:
+            QTimer.singleShot(0, self._sync_wv2_extensions)
         return view
 
     def close_tab(self, index):
@@ -1423,6 +1425,7 @@ class MainWindow(QMainWindow):
                 w = self.tabs.widget(i)
                 if isinstance(w, wv2.Wv2View):
                     self._apply_init_scripts(w)
+            QTimer.singleShot(0, self._sync_wv2_extensions)
             return
         try:
             coll = self.profile.scripts()
@@ -1500,17 +1503,15 @@ class MainWindow(QMainWindow):
             pass
 
     def _wv2_scripts(self):
-        """WebView2 常驻注入脚本清单 [(source, at_document_ready)]"""
+        """WebView2 常驻注入脚本清单 [(source, at_document_ready)]
+
+        已导入的扩展包改由内核原生加载（见 _sync_wv2_extensions），
+        这里不再搬 content_scripts，避免同一段脚本跑两遍重复插 DOM。
+        """
         items = [(store_inject.INJECT_JS, True), (netdisk.INJECT_JS, True)]
         for ext in extensions.EXTENSIONS:
             if ext["kind"] == "style" and ext["id"] in settings.ENABLED_EXTENSIONS:
                 items.append((extensions.style_script(ext), True))
-        try:
-            from browser import porter
-            for _name, src, run_at in porter.build_all_scripts():
-                items.append((src, run_at != "start"))
-        except Exception:  # noqa: BLE001
-            pass
         return items
 
     def _apply_init_scripts(self, view):
@@ -1523,6 +1524,9 @@ class MainWindow(QMainWindow):
     def _apply_extensions(self):
         """设置变更后：重建常驻脚本，并立刻作用于已打开的标签页"""
         self._setup_extension_scripts()
+        if USE_WV2:
+            self._sync_wv2_extensions()
+            return
         for i in range(self.tabs.count()):
             view = self.tabs.widget(i)
             if view is None:
@@ -1538,6 +1542,90 @@ class MainWindow(QMainWindow):
                     view.page().runJavaScript(code)
                 except Exception:  # noqa: BLE001
                     pass
+
+    # ---------- WebView2 原生扩展（含 background service worker） ----------
+    def _sync_wv2_extensions(self):
+        """把启用的扩展包按原生扩展加载，未启用的切开关。
+
+        WebView2 的扩展是真扩展：content script、background service worker、
+        chrome.storage 等 API 都有宿主，不必再依赖搬运器那层 JS 兼容层。
+        """
+        if not USE_WV2:
+            return
+        view = self.current_view()
+        if view is None or not isinstance(view, wv2.Wv2View) or not view.ready:
+            return
+        try:
+            from browser import porter
+        except Exception:  # noqa: BLE001
+            return
+        try:
+            live = {(e.get("name") or "").strip().lower(): e
+                    for e in view.list_extensions()}
+        except Exception as exc:  # noqa: BLE001
+            self.statusBar().showMessage(f"扩展同步失败：{exc}", 6000)
+            return
+
+        enabled = set(settings.ENABLED_PORTER_EXTS or [])
+        for ext in porter.list_installed():
+            want = ext["id"] in enabled
+            key = (ext.get("name") or "").strip().lower()
+            cur = live.get(key)
+            try:
+                if cur is None and want:
+                    info = view.add_extension(ext["dir"])
+                    live[(info.get("name") or "").strip().lower()] = info
+                elif cur is not None and bool(cur["enabled"]) != want:
+                    view.set_extension_enabled(cur["id"], want)
+                    cur["enabled"] = want
+            except Exception as exc:  # noqa: BLE001
+                # 原生加载失败（例如 MV2 或用了 WebView2 不认的清单项）→ 退回脚本注入
+                src, run_at = None, "ready"
+                try:
+                    src, run_at = self._porter_fallback_script(ext)
+                except Exception:  # noqa: BLE001
+                    src = None
+                if src:
+                    for i in range(self.tabs.count()):
+                        w = self.tabs.widget(i)
+                        if isinstance(w, wv2.Wv2View):
+                            w.add_init_script(src, at_document_ready=(run_at != "start"))
+                    self.statusBar().showMessage(
+                        f"{ext.get('name')} 原生加载失败，已退回脚本注入（后台能力不可用）", 8000)
+                else:
+                    self.statusBar().showMessage(
+                        f"扩展 {ext.get('name')} 加载失败：{exc}", 8000)
+
+    @staticmethod
+    def _porter_fallback_script(ext):
+        """为单个扩展生成搬运器注入脚本（仅当原生加载失败时用）"""
+        from browser import porter
+        man = ext.get("manifest")
+        if not man:
+            return None, "ready"
+        info = porter.analyze(man, ext["dir"])
+        src = porter.build_content_script(ext["id"], ext["dir"], man, info)
+        run_at = "ready"
+        for item in man.get("content_scripts") or []:
+            if (item.get("run_at") or "") == "document_start":
+                run_at = "start"
+                break
+        return src, run_at
+
+    def _wv2_remove_extension_by_name(self, name):
+        """扩展包被删除时，同步从内核里卸掉（只按名字匹配，内置组件不动）"""
+        if not USE_WV2 or not name:
+            return
+        view = self.current_view()
+        if view is None or not isinstance(view, wv2.Wv2View) or not view.ready:
+            return
+        key = name.strip().lower()
+        try:
+            for e in view.list_extensions():
+                if (e.get("name") or "").strip().lower() == key:
+                    view.remove_extension(e["id"])
+        except Exception:  # noqa: BLE001
+            pass
 
     def _store_poll(self):
         """轮询页面全局队列：商店注入器把用户点的扩展 id 存在这里"""

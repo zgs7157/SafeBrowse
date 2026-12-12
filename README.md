@@ -210,6 +210,12 @@ QtWebEngine 6.11 的扩展管理器（`QWebEngineExtensionManager`）能安装�
 
 ### 7.1 导入第三方扩展包（v1.6.4 新增「扩展搬运器」）
 
+> **v1.8.1 起**：WebView2 内核能直接加载扩展，创建环境时打开 `AreBrowserExtensionsEnabled`，
+> 已导入的扩展包按原生扩展安装（`Profile.AddBrowserExtensionAsync`）。content script、后台
+> service worker、`chrome.storage` 等都有宿主，不再需要搬运那层 JS 兼容层；搬运器只在原生加载
+> 失败时兜底。仍未支持的：工具栏图标 / badge / action 弹窗（WebView2 没有浏览器工具栏，
+> 依赖弹窗的扩展得自己在页面里给入口）、`chrome.contextMenus`、`identity`、native messaging。
+
 既然扩展运行时是空的，就绕开它：**直接把扩展包里的 `content_scripts` 拆出来，用
 `QWebEngineScript` 注进页面。**
 

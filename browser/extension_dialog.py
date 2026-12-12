@@ -12,7 +12,11 @@ from PySide6.QtCore import QUrl, Qt
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
                                QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
-from browser import extensions, porter, settings
+from browser import extensions, porter, settings, wv2
+
+# 新内核（WebView2）能把扩展包当原生扩展加载，后台 service worker 也在；
+# 旧内核只搬 content_scripts，才需要提示「部分能力不可用」。
+NATIVE_EXT = wv2.available()
 
 VERDICT_STYLE = {
     "ok": ("#1f8f4e", "可完整搬运"),
@@ -20,6 +24,11 @@ VERDICT_STYLE = {
     "broken": ("#c0392b", "缺文件，无法注入"),
     "unsupported": ("#c0392b", "不支持搬运"),
 }
+
+NATIVE_STYLE = ("#1f8f4e", "原生扩展，含后台服务与完整 API")
+
+if NATIVE_EXT:
+    VERDICT_STYLE = {k: NATIVE_STYLE for k in VERDICT_STYLE}
 
 
 class ExtensionDialog(QDialog):
@@ -41,11 +50,18 @@ class ExtensionDialog(QDialog):
         lay.addWidget(head)
 
         note = QLabel(
-            "内置扩展用 QtWebEngine 原生脚本注入实现，功能对标 Edge 商店同类扩展。\n"
-            "下方「已导入的扩展包」是扩展搬运器：读取商店扩展包里的 content_scripts，"
-            "接进本项目自己的注入管道，因此不依赖那个装得上却不会执行的内核扩展系统。\n"
-            "点「浏览 Edge 加载项商店」进去后，每张扩展卡片和详情页上会多一个「下载并导入」"
-            "按钮，点一下就直接取包并导入，不用手动找文件。")
+            ("内置扩展用脚本注入实现，功能对标 Edge 商店同类扩展。\n"
+             "下方「已导入的扩展包」会作为原生扩展加载进 WebView2 内核：content script、"
+             "后台 service worker、chrome.storage 等 API 都有宿主，行为与 Edge 里装扩展基本一致；"
+             "差别只在没有工具栏图标和弹窗——依赖弹窗交互的扩展需要它自己在页面里给入口。\n"
+             "点「浏览 Edge 加载项商店」进去后，每张扩展卡片和详情页上会多一个「下载并导入」"
+             "按钮，点一下就直接取包并导入，不用手动找文件。")
+            if NATIVE_EXT else
+            ("内置扩展用 QtWebEngine 原生脚本注入实现，功能对标 Edge 商店同类扩展。\n"
+             "下方「已导入的扩展包」是扩展搬运器：读取商店扩展包里的 content_scripts，"
+             "接进本项目自己的注入管道，因此不依赖那个装得上却不会执行的内核扩展系统。\n"
+             "点「浏览 Edge 加载项商店」进去后，每张扩展卡片和详情页上会多一个「下载并导入」"
+             "按钮，点一下就直接取包并导入，不用手动找文件。"))
         note.setWordWrap(True)
         note.setStyleSheet("color:#555;font-size:12px;")
         lay.addWidget(note)
@@ -170,7 +186,8 @@ class ExtensionDialog(QDialog):
             col.addWidget(name)
 
             color, label = VERDICT_STYLE.get(it["verdict"], ("#666", it["verdict"]))
-            badge = QLabel(f"● {label} — {it['why']}")
+            badge_text = f"● {label}" if NATIVE_EXT else f"● {label} — {it['why']}"
+            badge = QLabel(badge_text)
             badge.setWordWrap(True)
             badge.setStyleSheet(f"color:{color};font-size:11px;")
             col.addWidget(badge)
@@ -196,10 +213,12 @@ class ExtensionDialog(QDialog):
             QMessageBox.warning(self, "导入失败", str(res.get("error") or "未知错误"))
             return
         color, label = VERDICT_STYLE.get(res["verdict"], ("#666", res["verdict"]))
+        detail = ("将作为原生扩展加载：页面脚本、后台 service worker、存储等 API 都可用。"
+                  if NATIVE_EXT else f"判定：{label}\n{res['why']}")
         QMessageBox.information(
             self, "导入完成",
             f"{res['name']}  v{res.get('version', '?')}\n\n"
-            f"判定：{label}\n{res['why']}\n\n"
+            f"{detail}\n\n"
             "勾选后点「应用」即可启用。")
         # 只勾选，不改状态：点「应用」才真正启用
         self._just_imported = res["id"]
@@ -209,9 +228,17 @@ class ExtensionDialog(QDialog):
         if QMessageBox.question(self, "删除扩展",
                                 "确定删除这个扩展包？文件会从本地目录移除。") != QMessageBox.Yes:
             return
+        name = ""
+        for it in porter.list_installed():
+            if it["id"] == ext_id:
+                name = it["name"]
+                break
         porter.remove_extension(ext_id)
         if ext_id in settings.ENABLED_PORTER_EXTS:
             settings.ENABLED_PORTER_EXTS = [x for x in settings.ENABLED_PORTER_EXTS if x != ext_id]
+        w = self.parent()
+        if w is not None and hasattr(w, "_wv2_remove_extension_by_name"):
+            w._wv2_remove_extension_by_name(name)
         self._refresh_porter()
 
     def enabled_ids(self):
