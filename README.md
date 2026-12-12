@@ -6,7 +6,7 @@
 - 开源仓库：<https://github.com/zgs7157/SafeBrowse>
 - 开源协议：MIT（见 [LICENSE](LICENSE)）
 - 运行环境：Windows + Python 3.13+
-- 浏览器内核：Chromium（QtWebEngine / PySide6 6.11.2，自带多进程沙箱）
+- 浏览器内核：Edge WebView2（默认可原生解码 H.264/AAC）；QtWebEngine / PySide6 6.11.2 作为回退内核保留
 
 ---
 
@@ -156,7 +156,7 @@ python tests\selftest.py
 | 检查元素 | 弹出开发者工具并定位到右键所在元素 |
 | 开发者工具 | 打开 DevTools 窗口，跟随当前标签页 |
 
-> 说明：内置 QtWebEngine 预编译版不带 H.264/MSE 专有解码，部分点播视频在本浏览器内放不了；这类页面用「在外部浏览器打开」跳到 Chrome/Edge 即可。
+> 说明：v1.8.0 起默认内核换成 Edge WebView2，H.264/AAC 点播视频（B站、腾讯视频等）可在窗口内直接播放。若本机缺少 WebView2 运行时，会自动回退内置 QtWebEngine 内核，该回退内核不带 H.264/MSE 专有解码，这类页面用「在外部浏览器打开」跳到 Chrome/Edge 即可。
 
 ---
 
