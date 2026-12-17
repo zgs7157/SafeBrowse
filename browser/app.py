@@ -116,6 +116,10 @@ class SafePage(QWebEnginePage):
             QTimer.singleShot(0, lambda: self.load(QUrl(real)))
             return False
 
+        # 2) 起始页上的本机功能入口（safe-browse://userscripts/ 等）-> 交回窗口处理
+        if url_str.startswith("safe-browse://") and self._window.handle_pseudo_nav(url_str):
+            return False
+
         # 3) 常规导航 -> 威胁检测
         result = self._detector.check_url(url_str)
         self.last_result = result
@@ -240,6 +244,10 @@ class Wv2SafeView(wv2.Wv2View):
             real = url_str.replace(FORCE_FRAGMENT, "")
             self._force_once = real
             QTimer.singleShot(0, lambda: self.load(QUrl(real)))
+            return True, "", ""
+
+        # 起始页上的本机功能入口：取消导航，交给窗口开对应对话框
+        if url_str.startswith("safe-browse://") and self._window.handle_pseudo_nav(url_str):
             return True, "", ""
 
         result = self._detector.check_url(url_str)
@@ -1422,6 +1430,28 @@ class MainWindow(QMainWindow):
             if w is not None:
                 self._apply_view_prefs(w)
         self._apply_perf_mode()
+
+    # ---------------- 起始页上的本机功能入口（v1.8.3） ----------------
+    def handle_pseudo_nav(self, url_str):
+        """起始页芯片点进来的是 safe-browse:// 伪地址：就地开对话框，不导航。
+
+        返回 True 表示已处理（调用方取消本次导航，页面停在起始页）。
+        """
+        u = (url_str or "").strip().lower()
+        if not u.startswith("safe-browse://"):
+            return False
+        what = u[len("safe-browse://"):].strip("/").split("?")[0].split("#")[0]
+        if what in ("userscripts", "userscript", "scripts"):
+            QTimer.singleShot(0, self._open_userscripts)
+            return True
+        if what in ("extensions", "ext", "porter"):
+            QTimer.singleShot(0, self._open_extensions)
+            return True
+        if what in ("start", ""):
+            # 起始页自身：重画一遍，别让内核去"加载"伪地址
+            QTimer.singleShot(0, lambda: self.current_view().navigate_start())
+            return True
+        return False
 
     # ---------------- 用户脚本（内置油猴兼容引擎，v1.8.2） ----------------
     def _apply_userscripts(self):

@@ -36,6 +36,12 @@ def start_page_html(search_url: str = "https://www.bing.com/search?q={q}") -> st
         f'<a class="chip" href="{_html.escape(u)}">{_html.escape(t)}</a>' for t, u in links
     )
 
+    # 本机功能入口（不动网，交给应用自己处理 safe-browse:// 伪协议）
+    local_html = (
+        '<a class="chip local" href="safe-browse://userscripts/">🐒 用户脚本</a>'
+        '<a class="chip local" href="safe-browse://extensions/">🧩 扩展库</a>'
+    )
+
     # 防护自测链接（黑名单拦截 / 启发式拦截）
     test_links = [
         ("黑名单拦截测试（Google 官方恶意测试域）", "http://malware.testing.google.test/"),
@@ -90,6 +96,10 @@ def start_page_html(search_url: str = "https://www.bing.com/search?q={q}") -> st
   .chip {{ color:#e8edf7; text-decoration:none; background:#1b2334; padding:9px 20px;
           border-radius:20px; font-size:14px; border:1px solid #2a3550; }}
   .chip:hover {{ background:#25304a; border-color:#3ddc97; }}
+  .chip.local {{ border-color:#2f5d4a; color:#9fe3c3; }}
+  .chip.local:hover {{ background:#1d3a2e; border-color:#3ddc97; }}
+  .localtitle {{ font-size:12px; color:#5f6f8a; margin:-18px 0 10px; letter-spacing:1px; }}
+  .chips.local {{ margin-bottom:30px; }}
   .test {{ text-align:left; background:#141b2a; border:1px solid #2a3550; border-radius:10px;
           padding:14px 18px; font-size:13px; color:#8fa0b8; }}
   .test h3 {{ margin:0 0 8px; color:#f0b35e; font-size:14px; }}
@@ -103,6 +113,8 @@ def start_page_html(search_url: str = "https://www.bing.com/search?q={q}") -> st
   <p class="sub">沙箱隔离 · 威胁拦截 · 下载检疫 · 应急熔断</p>
   {search_html}
   <div class="chips">{link_html}</div>
+  <div class="localtitle">本机功能</div>
+  <div class="chips local">{local_html}</div>
   <div class="test">
     <h3>防护自测（点击验证拦截，不会真正访问目标）</h3>
     <ul>{test_html}</ul>

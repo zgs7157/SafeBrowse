@@ -275,6 +275,13 @@ QtWebEngine 6.11 的扩展管理器（`QWebEngineExtensionManager`）能安装�
 安全提示：用户脚本拥有页面级权限，只装你信得过的脚本；导入前可以打开
 `data\userscripts\*.user.js` 看源码。
 
+### 7.3 起始页入口（v1.8.3）
+
+起始页在常用网站下面多了一行「本机功能」：`🐒 用户脚本`、`🧩 扩展库`。点哪个就地开对应
+对话框，不导航、不发请求。实现是伪协议 `safe-browse://userscripts/`、
+`safe-browse://extensions/`，两条内核都在导航层拦下来交给 `MainWindow.handle_pseudo_nav`，
+页面停在起始页。
+
 ---
 
 ## 八、日志与事件记录
