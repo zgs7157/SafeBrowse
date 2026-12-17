@@ -18,7 +18,7 @@ from PySide6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEnginePage,
                                      QWebEngineSettings)
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
-from browser import (extensions, netdisk, network_status, settings,
+from browser import (adblock, extensions, netdisk, network_status, settings,
                     store_inject, ui, userscripts, video_fallback, wv2)
 from browser.extension_dialog import VERDICT_STYLE, ExtensionDialog
 from browser.netdisk_dialog import NetDiskDialog
@@ -236,9 +236,20 @@ class Wv2SafeView(wv2.Wv2View):
     # ---------- 威胁拦截 ----------
     def _on_new_window_req(self, url_str):
         """页面要求开新窗口（target=_blank / window.open）：把目标地址交给新标签页，
-        以前这里不带地址，新标签页只会停在起始页，看着像「点了打不开」。"""
+        以前这里不带地址，新标签页只会停在起始页，看着像「点了打不开」。
+
+        广告弹窗（v1.8.6）：目标是广告域名 / 带推广参数的弹窗，直接掐掉，
+        不占一个标签页给人添麻烦。
+        """
         target = (url_str or "").strip()
         if target and not target.lower().startswith(("javascript:", "about:blank")):
+            if adblock.enabled() and adblock.engine().popup_should_block(target):
+                adblock.engine().note_popup()
+                try:
+                    self._window.note_ad_blocked(1, popup=True)
+                except Exception:  # noqa: BLE001
+                    pass
+                return
             self._window.add_new_tab(target)
         else:
             self._window.add_new_tab()
@@ -274,10 +285,22 @@ class Wv2SafeView(wv2.Wv2View):
             self._window.notify_suspicious(url_str, result)
         return False, "", ""
 
-    @staticmethod
-    def _allow_resource(_url, _is_main):
-        # 子资源暂不逐条拦截：域名黑名单已在导航层生效，避免误伤正常站点资源
-        return True
+    def _allow_resource(self, url, is_main):
+        """子资源过滤：内置广告/追踪拦截引擎（v1.8.6）。
+
+        命中规则直接回 403，请求根本不会发出去 —— 广告脚本拿不到响应，
+        不会自己补位，也不会把统计打上去。主文档不走这里，交给导航拦截。
+        """
+        if is_main or not adblock.enabled():
+            return True
+        if not adblock.engine().should_block(url):
+            return True
+        adblock.engine().note_block(url)
+        try:
+            self._window.note_ad_blocked()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
 
     # ---------- 右键菜单 ----------
     def _show_context_menu(self, pos, link):
@@ -407,7 +430,13 @@ class MainWindow(QMainWindow):
 
         self._blocked_count = 0
         self._suspicious_count = 0
+        self._ad_blocked = 0          # 内置广告拦截引擎拦下的请求数
+        self._ad_shown = 0
         self._vf_tick = 0
+
+        # 广告规则包一百多万行，先在后台线程读进来，别卡住首屏
+        if adblock.enabled():
+            threading.Thread(target=adblock.engine, daemon=True).start()
 
         # Google 情报：信号回主线程 + 按配置启动同步
         self.gsb_status_signal.connect(self._apply_gsb_status)
@@ -1989,6 +2018,12 @@ class MainWindow(QMainWindow):
 
     def _on_load_finished(self, view, ok):
         st = self._net_state.get(id(view))
+        # 元素隐藏：网络层拦掉的空位 + 拦不住的内联广告位，靠样式补掉
+        try:
+            if ok:
+                self._inject_cosmetic(view, (view.url().host() or "").lower())
+        except Exception:  # noqa: BLE001
+            pass
         if not st:
             return
         st["loading"] = False
@@ -2008,6 +2043,10 @@ class MainWindow(QMainWindow):
 
     def _check_network(self):
         """每秒检查当前标签页：耗时长或进度停滞 -> 提示"""
+        # 广告计数攒到下一拍再刷，广告多的页面一秒几十条，别让标签刷新抢帧
+        if self._ad_blocked != self._ad_shown:
+            self._ad_shown = self._ad_blocked
+            self._update_counts()
         # 顺带每 3 秒 drain 一次视频兜底的外部打开请求（低频，避免高频 JS 调用）
         self._vf_tick = getattr(self, "_vf_tick", 0) + 1
         if self._vf_tick % 3 == 0:
@@ -2169,8 +2208,39 @@ class MainWindow(QMainWindow):
             pass
 
     def _update_counts(self):
-        self.count_label.setText(
-            f"拦截 {self._blocked_count} · 可疑 {self._suspicious_count}")
+        text = f"拦截 {self._blocked_count} · 可疑 {self._suspicious_count}"
+        if self._ad_blocked:
+            text += f" · 广告 {self._ad_blocked}"
+        self.count_label.setText(text)
+        self.count_label.setToolTip(
+            "拦截=危险站点，可疑=风险提示，广告=内置拦截引擎拦下的广告/追踪请求\n"
+            + adblock.engine().reason)
+
+    def note_ad_blocked(self, n=1, popup=False):
+        """内置广告拦截引擎命中一条（请求被 403 / 弹窗被掐）"""
+        self._ad_blocked += n
+
+    def _inject_cosmetic(self, view, host):
+        """把该站点的元素隐藏样式塞进页面（网络层拦不住的内联广告位靠它清掉）"""
+        if not adblock.enabled() or not host:
+            return
+        css = adblock.engine().css_for(host)
+        if not css:
+            return
+        if getattr(view, "_sb_css_sig", None) == hash(css):
+            return
+        view._sb_css_sig = hash(css)
+        js = (
+            "(function(){try{"
+            "var s=document.getElementById('sb-adblock-css');"
+            "if(!s){s=document.createElement('style');s.id='sb-adblock-css';"
+            "(document.head||document.documentElement).appendChild(s);}"
+            "s.textContent=%s;}catch(e){}})()" % json.dumps(css)
+        )
+        try:
+            view.run_javascript(js)
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------------- 下载检疫 ----------------
     def _on_wv2_download(self, args):

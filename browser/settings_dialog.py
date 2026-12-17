@@ -208,7 +208,20 @@ class SettingsDialog(QDialog):
 
         self.cb_heuristic = QCheckBox("启用启发式规则（仿冒/高风险域名/IP 直连等）")
         self.cb_heuristic.setChecked(settings.ENABLE_HEURISTIC)
-        grid.addWidget(self.cb_heuristic, 3, 0, 1, 2)
+
+        # 内置广告拦截（v1.8.6）：规则包在 data\adrules\，网络层直接拦请求
+        self.cb_adblock = QCheckBox(
+            "内置广告拦截（网络层 · AdGuard/EasyList 规则，连追踪脚本和弹窗一起掐）")
+        self.cb_adblock.setChecked(getattr(settings, "ENABLE_ADBLOCK_NET", True))
+
+        heur_box = QVBoxLayout()
+        heur_box.setContentsMargins(0, 0, 0, 0)
+        heur_box.setSpacing(4)
+        heur_box.addWidget(self.cb_heuristic)
+        heur_box.addWidget(self.cb_adblock)
+        heur_wrap = QWidget()
+        heur_wrap.setLayout(heur_box)
+        grid.addWidget(heur_wrap, 3, 0, 1, 2)
 
         self.cb_dlshield = QCheckBox("启用下载检疫（先隔离扫描再放行）")
         self.cb_dlshield.setChecked(settings.ENABLE_DOWNLOAD_SHIELD)
@@ -960,6 +973,7 @@ class SettingsDialog(QDialog):
         settings.WARN_THRESHOLD = warn
         settings.ENABLE_BLOCKLIST = self.cb_blocklist.isChecked()
         settings.ENABLE_HEURISTIC = self.cb_heuristic.isChecked()
+        settings.ENABLE_ADBLOCK_NET = self.cb_adblock.isChecked()
         settings.ENABLE_DOWNLOAD_SHIELD = self.cb_dlshield.isChecked()
         settings.BLOCK_EXECUTABLE_DOWNLOAD = self.cb_blkexe.isChecked()
         settings.EXE_QUARANTINE_ONLY = self.cb_exe_qonly.isChecked()
@@ -1046,6 +1060,7 @@ class SettingsDialog(QDialog):
                     "warn_threshold": warn,
                     "enable_blocklist": settings.ENABLE_BLOCKLIST,
                     "enable_heuristic": settings.ENABLE_HEURISTIC,
+                    "enable_adblock_net": settings.ENABLE_ADBLOCK_NET,
                     "enable_download_shield": settings.ENABLE_DOWNLOAD_SHIELD,
                     "block_executable_download": settings.BLOCK_EXECUTABLE_DOWNLOAD,
                     "exe_quarantine_only": settings.EXE_QUARANTINE_ONLY,

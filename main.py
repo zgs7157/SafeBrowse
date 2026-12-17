@@ -162,6 +162,36 @@ def run_selftest(project_root):
         good = act == expect
         ok = ok and good
         lines.append(f"[{'PASS' if good else 'FAIL'}] {desc:14s} {name} -> {act} 期望={expect}")
+
+    # 内置广告 / 追踪拦截引擎（v1.8.6）：规则包是否随包、匹配是否正常
+    try:
+        from browser import adblock
+        eng = adblock.engine()
+        if not eng.enabled:
+            ok = False
+            lines.append(f"[FAIL] 广告规则包缺失 {eng.reason}")
+        else:
+            lines.append(f"[PASS] 广告规则包 {eng.reason}")
+        for url, expect, desc in [
+            ("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+             True, "广告脚本"),
+            ("https://hm.baidu.com/hm.js?x=1", True, "统计脚本"),
+            ("https://static.criteo.net/js/ld/publishertag.js", True, "广告平台"),
+            ("https://www.baidu.com/img/PCtm.png", False, "正常资源放行"),
+            ("https://github.githubassets.com/assets/app.js", False, "正常资源放行"),
+        ]:
+            got = bool(eng.should_block(url))
+            good = got == expect
+            ok = ok and good
+            lines.append(f"[{'PASS' if good else 'FAIL'}] {desc:14s} "
+                         f"{url[:64]} -> {'拦' if got else '放'}")
+        css = eng.css_for("www.baidu.com")
+        good = len(css) > 5000
+        ok = ok and good
+        lines.append(f"[{'PASS' if good else 'FAIL'}] 元素隐藏样式 {len(css)} 字节")
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        lines.append(f"[FAIL] 广告引擎异常 {type(exc).__name__}: {exc}")
     lines.append("SELFTEST_ALL_PASS" if ok else "SELFTEST_FAIL")
     try:
         os.makedirs(os.path.join(project_root, "logs"), exist_ok=True)

@@ -1,0 +1,24 @@
+{
+  "built": "2026-12-17 21:44:34",
+  "sources": {
+    "adguard_base": "https://filters.adtidy.org/extension/ublock/filters/2_without_easylist.txt",
+    "easylist": "https://easylist.to/easylist/easylist.txt",
+    "easylistchina": "https://easylist-downloads.adblockplus.org/easylistchina.txt",
+    "easyprivacy": "https://easylist.to/easylist/easyprivacy.txt"
+  },
+  "counts": {
+    "hosts": 118973,
+    "allow_hosts": 2421,
+    "path_rules": 14259,
+    "allow_paths": 2413,
+    "generic_paths": 900,
+    "cosmetic_generic": 2500,
+    "cosmetic_site": 63998
+  },
+  "adopted": {
+    "adguard_base": 77885,
+    "easylist": 55561,
+    "easylistchina": 10279,
+    "easyprivacy": 52771
+  }
+}

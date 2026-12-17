@@ -14,9 +14,10 @@ import urllib.parse
 EXTENSIONS = [
     {
         "id": "adblock",
-        "name": "广告拦截",
+        "name": "广告拦截（元素隐藏）",
         "ref": "对标 Edge 扩展 Adblock Plus / AdGuard",
-        "desc": "隐藏常见广告位、推广横幅、广告 iframe，减少干扰与追踪",
+        "desc": "隐藏常见广告位、推广横幅、广告 iframe。真正拦请求的是内置过滤引擎"
+                "（网络层，规则包 data\\adrules，AdGuard Base + EasyList 系），这一项负责补掉页面上的空位",
         "kind": "style",
         "default": True,
         "css": """

@@ -44,6 +44,9 @@ INCIDENT_DIR   = os.path.join(LOG_DIR, "incidents")         # 威胁事件记录
 # ---------- 防护开关 ----------
 ENABLE_BLOCKLIST   = True    # 黑名单拦截
 ENABLE_HEURISTIC   = True    # 启发式规则
+# 内置广告/追踪拦截（网络层，v1.8.6）：规则包 data\adrules\（AdGuard Base +
+# EasyList + EasyList China + EasyPrivacy 编译），拦的是请求本身，比只隐藏元素干净
+ENABLE_ADBLOCK_NET = True
 ENABLE_DOWNLOAD_SHIELD = True  # 下载检疫
 # 下载来源闸门（v1.6.11）：下载请求先拿来源 URL 过一遍域名情报
 # （黑名单 / GSB / 情报源 / 色情 / 赌博 / 永久封杀 / DNS 换皮），
@@ -260,6 +263,7 @@ def _load_user_config():
         "warn_threshold": "WARN_THRESHOLD",
         "enable_blocklist": "ENABLE_BLOCKLIST",
         "enable_heuristic": "ENABLE_HEURISTIC",
+        "enable_adblock_net": "ENABLE_ADBLOCK_NET",
         "enable_download_shield": "ENABLE_DOWNLOAD_SHIELD",
         "block_executable_download": "BLOCK_EXECUTABLE_DOWNLOAD",
         "exe_quarantine_only": "EXE_QUARANTINE_ONLY",
