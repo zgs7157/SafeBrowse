@@ -182,9 +182,9 @@ python tests\selftest.py
 
 ---
 
-## 七、扩展库（「🧩扩展」）
+## 七、扩展库（「扩展」）
 
-工具栏「🧩扩展」打开扩展库，勾选后**立即作用于已打开的标签页**，新页面自动带上；
+工具栏「扩展」打开扩展库，勾选后**立即作用于已打开的标签页**，新页面自动带上；
 开关写入 `data\config.json` 的 `enabled_extensions`，重启后保持。
 
 | 扩展 | 对标 Edge 加载项 | 效果 |
@@ -252,7 +252,7 @@ QtWebEngine 6.11 的扩展管理器（`QWebEngineExtensionManager`）能安装�
 
 | 项目 | 说明 |
 |---|---|
-| 入口 | 工具栏「🐒脚本」，或扩展库底部「🐒 用户脚本（油猴兼容）」 |
+| 入口 | 工具栏「脚本」，或扩展库底部「用户脚本（油猴兼容）」 |
 | 存放 | `data\userscripts\`，元数据在同目录 `index.json`，直接拷 `.user.js` 进来也能收编 |
 | 元数据 | `@name @namespace @version @description @match @include @exclude @run-at @grant` |
 | 注入时机 | `document-start` 走内核的 document-created 注入；`document-end` / `document-idle` 挂 DOMContentLoaded |
@@ -277,7 +277,7 @@ QtWebEngine 6.11 的扩展管理器（`QWebEngineExtensionManager`）能安装�
 
 ### 7.3 起始页入口（v1.8.3）
 
-起始页在常用网站下面多了一行「本机功能」：`🐒 用户脚本`、`🧩 扩展库`。点哪个就地开对应
+起始页在常用网站下面多了一行「本机功能」：`用户脚本`、`扩展库`（内联 SVG 图标，不用 emoji）。点哪个就地开对应
 对话框，不导航、不发请求。实现是伪协议 `safe-browse://userscripts/`、
 `safe-browse://extensions/`，两条内核都在导航层拦下来交给 `MainWindow.handle_pseudo_nav`，
 页面停在起始页。

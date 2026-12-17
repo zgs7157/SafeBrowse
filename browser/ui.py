@@ -37,9 +37,26 @@ def start_page_html(search_url: str = "https://www.bing.com/search?q={q}") -> st
     )
 
     # 本机功能入口（不动网，交给应用自己处理 safe-browse:// 伪协议）
+    # 图标用内联 SVG，不用 emoji：猴子是油猴的品牌吉祥物，摆在自家浏览器里容易被误认
+    _script_icon = (
+        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" '
+        'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/>'
+        '<path d="M10.6 12.4 8.8 14l1.8 1.6"/><path d="M13.4 12.4 15.2 14l-1.8 1.6"/></svg>'
+    )
+    _ext_icon = (
+        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" '
+        'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/>'
+        '<rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/>'
+        '<rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/>'
+        '<rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/></svg>'
+    )
     local_html = (
-        '<a class="chip local" href="safe-browse://userscripts/">🐒 用户脚本</a>'
-        '<a class="chip local" href="safe-browse://extensions/">🧩 扩展库</a>'
+        '<a class="chip local" href="safe-browse://userscripts/">'
+        + _script_icon + '<span>用户脚本</span></a>'
+        '<a class="chip local" href="safe-browse://extensions/">'
+        + _ext_icon + '<span>扩展库</span></a>'
     )
 
     # 防护自测链接（黑名单拦截 / 启发式拦截）
@@ -94,7 +111,9 @@ def start_page_html(search_url: str = "https://www.bing.com/search?q={q}") -> st
   .search button:hover {{ background:#35c988; }}
   .chips {{ display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin-bottom:30px; }}
   .chip {{ color:#e8edf7; text-decoration:none; background:#1b2334; padding:9px 20px;
-          border-radius:20px; font-size:14px; border:1px solid #2a3550; }}
+          border-radius:20px; font-size:14px; border:1px solid #2a3550;
+          display:inline-flex; align-items:center; gap:6px; }}
+  .chip svg {{ display:block; }}
   .chip:hover {{ background:#25304a; border-color:#3ddc97; }}
   .chip.local {{ border-color:#2f5d4a; color:#9fe3c3; }}
   .chip.local:hover {{ background:#1d3a2e; border-color:#3ddc97; }}

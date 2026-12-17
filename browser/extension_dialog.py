@@ -133,7 +133,7 @@ class ExtensionDialog(QDialog):
         btn_store = QPushButton("浏览 Edge 加载项商店")
         btn_store.clicked.connect(self._open_store)
         bottom.addWidget(btn_store)
-        btn_us = QPushButton("🐒 用户脚本（油猴兼容）")
+        btn_us = QPushButton("用户脚本（油猴兼容）")
         btn_us.setToolTip("导入 .user.js，由 SafeBrowse 自己注入，不用装油猴扩展")
         btn_us.clicked.connect(self._open_userscripts)
         bottom.addWidget(btn_us)

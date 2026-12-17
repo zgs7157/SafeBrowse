@@ -472,11 +472,11 @@ class MainWindow(QMainWindow):
         act_settings.setToolTip("设置：黑名单/白名单/阈值/开关")
         act_settings.triggered.connect(self._open_settings)
 
-        act_ext = tb.addAction("🧩扩展")
+        act_ext = tb.addAction("扩展")
         act_ext.setToolTip("扩展库：广告拦截 / 深色模式 / 护眼 / 阅读模式 / 截图 / 划词翻译")
         act_ext.triggered.connect(self._open_extensions)
 
-        act_us = tb.addAction("🐒脚本")
+        act_us = tb.addAction("脚本")
         act_us.setToolTip("用户脚本（油猴兼容）：导入 .user.js，自己按 @match 注入，不用装扩展")
         act_us.triggered.connect(self._open_userscripts)
 
@@ -2255,7 +2255,7 @@ class MainWindow(QMainWindow):
             self, "用户脚本已安装",
             f"{res['name']}  v{res['version']}\n匹配规则 {res['matches']} 条\n\n"
             "已启用，存放在 data\\userscripts。刷新页面后生效；"
-            "要停用或删除，点工具栏「🐒脚本」。" + tip)
+            "要停用或删除，点工具栏「脚本」。" + tip)
         self.status_label.setText(f"用户脚本已安装：{res['name']} v{res['version']}")
 
     def _quarantine_done(self, path, source=""):
