@@ -226,7 +226,7 @@ class Wv2SafeView(wv2.Wv2View):
         self.last_result = None
         self.set_blocker(self._guard_navigation)
         self.set_resource_filter(self._allow_resource)
-        self.newWindowRequested.connect(self._window.add_new_tab)
+        self.newWindowRequested.connect(self._on_new_window_req)
         self.downloadRequested.connect(self._window._on_wv2_download)
         self.rendererFailed.connect(
             lambda kind, code: self._window.on_render_killed(kind, code))
@@ -234,6 +234,15 @@ class Wv2SafeView(wv2.Wv2View):
         self.add_init_script(wv2.CONTEXT_MENU_JS, at_document_ready=False)
 
     # ---------- 威胁拦截 ----------
+    def _on_new_window_req(self, url_str):
+        """页面要求开新窗口（target=_blank / window.open）：把目标地址交给新标签页，
+        以前这里不带地址，新标签页只会停在起始页，看着像「点了打不开」。"""
+        target = (url_str or "").strip()
+        if target and not target.lower().startswith(("javascript:", "about:blank")):
+            self._window.add_new_tab(target)
+        else:
+            self._window.add_new_tab()
+
     def _guard_navigation(self, url_str):
         """返回 (blocked, html, pseudo_url)。"""
         if self._force_once and url_str.startswith(self._force_once):
@@ -576,7 +585,12 @@ class MainWindow(QMainWindow):
         self._devtools_dlg.raise_()
         self._devtools_dlg.activateWindow()
 
-    def add_new_tab(self):
+    def add_new_tab(self, url=None):
+        if isinstance(url, str):
+            u = QUrl(url.strip())
+            return self._add_tab(u if not u.isEmpty() else None)
+        if isinstance(url, QUrl):
+            return self._add_tab(url)
         return self._add_tab()
 
     def _add_tab(self, url: QUrl = None) -> SafeWebView:
@@ -1039,6 +1053,16 @@ class MainWindow(QMainWindow):
             return
         if not url or url.startswith("safe-browse://"):
             return
+        # 页面还在导航（等 DNS、等首字节、被墙、断网重试）不算卡死。
+        # 以前不区分，网慢十几秒就判定"页面无响应"并拉起杀软全盘查杀，
+        # 弹窗盖住浏览器，看着就像"点了打不开"。
+        try:
+            if view.isLoading():
+                self._hang_miss = 0
+                self._hang_inflight = False
+                return
+        except Exception:  # noqa: BLE001
+            pass
         self._hang_inflight = True
         self._hang_seq += 1
         seq = self._hang_seq

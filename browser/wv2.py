@@ -276,7 +276,7 @@ class Wv2View(QWidget):
     loadStarted = Signal()
     loadProgress = Signal(int)
     loadFinished = Signal(bool)
-    newWindowRequested = Signal()
+    newWindowRequested = Signal(str)
     downloadRequested = Signal(object)
     contextMenuRequested = Signal(QPoint, str)
     rendererFailed = Signal(int, int)
@@ -296,6 +296,7 @@ class Wv2View(QWidget):
         self._nav_blocker = None      # func(url_str) -> (blocked: bool, html, reason)
         self._resource_filter = None  # func(url_str, is_main) -> bool (True=放行)
         self._progress_value = 0
+        self._loading = False        # 是否正在导航（网络慢≠页面卡死）
         self._init_ids = {}           # key -> WebView2 注入脚本 id（幂等替换用）
         self.wv_settings = WvSettings()
         self._page = Wv2Page(self)
@@ -404,6 +405,7 @@ class Wv2View(QWidget):
                 blocked, html, pseudo = (res + ("", "", ""))[:3]
                 if blocked:
                     args.Cancel = True
+                    self._loading = False
                     if pseudo:
                         self._pseudo_url = pseudo
                         self.urlChanged.emit(QUrl(pseudo))
@@ -411,6 +413,7 @@ class Wv2View(QWidget):
                         QTimer.singleShot(0, lambda h=html: self._navigate_quiet(h))
                     return
             self._pseudo_url = ""
+            self._loading = True
             self._progress_value = 5
             self.loadStarted.emit()
             self.loadProgress.emit(5)
@@ -440,6 +443,7 @@ class Wv2View(QWidget):
     def _on_nav_completed(self, _sender, args):
         try:
             ok = bool(args.IsSuccess)
+            self._loading = False
             self._progress_value = 100
             self.loadProgress.emit(100)
             self.loadFinished.emit(ok)
@@ -447,11 +451,16 @@ class Wv2View(QWidget):
             pass
 
     def _on_new_window(self, _sender, args):
+        uri = ""
+        try:
+            uri = str(args.Uri or "")
+        except Exception:  # noqa: BLE001
+            uri = ""
         try:
             args.Handled = True
         except Exception:  # noqa: BLE001
             pass
-        self.newWindowRequested.emit()
+        self.newWindowRequested.emit(uri)
 
     def _on_download_starting(self, _sender, args):
         try:
@@ -515,6 +524,10 @@ class Wv2View(QWidget):
 
     def title(self):
         return self._title
+
+    def isLoading(self):
+        """导航中（含等首字节）。网络慢时也是 True —— 不能当成页面卡死。"""
+        return bool(self._loading)
 
     def load(self, url):
         if isinstance(url, QUrl):
