@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 zgs7157
 """
 SafeBrowse 沙箱防护浏览器 - 启动入口
 用法：python main.py            （源码运行）
