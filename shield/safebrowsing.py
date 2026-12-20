@@ -76,10 +76,12 @@ class SafeBrowsingClient:
         if not urls:
             return GsbResult(ok=True)
 
-        # 注意：v5 的查询参数名是 urls（可重复），不是文档里写的 urls[]
+        # 注意 1：v5 的查询参数名是 urls（可重复），不是文档里写的 urls[]
         # —— 传 urls[] 会被服务端当成未知字段，回 400 Invalid JSON payload
+        # 注意 2：v5 默认返回二进制 protobuf，要带 alt=json 才回 JSON
+        # —— 不带的话成功时 raw 是 protobuf 字节，json.loads 必然失败
         query = urllib.parse.urlencode(
-            {"urls": urls, "key": self.api_key}, doseq=True)
+            {"urls": urls, "key": self.api_key, "alt": "json"}, doseq=True)
         req = urllib.request.Request(f"{ENDPOINT}?{query}", method="GET",
                                      headers={"User-Agent": "SafeBrowse/1.3"})
         try:

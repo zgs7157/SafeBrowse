@@ -46,6 +46,13 @@ class FakeGoogle(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         urls = qs.get("urls") or []
+        if qs.get("alt") != ["json"]:
+            # 真实接口默认回二进制 protobuf，必须带 alt=json
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-protobuf")
+            self.end_headers()
+            self.wfile.write(b"\x0a\x10not-json-protobuf")
+            return
         if not qs.get("key"):
             self.send_response(403)
             self.end_headers()

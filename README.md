@@ -347,6 +347,16 @@ v5 的官方 REST 文档里查询参数写成 `urls[]`（gRPC 转码的写法）
 - `tests\test_gsb.py` 的假 Google 改成只认 `urls`，再传 `urls[]` 会回 400，
   防止回归
 
+### 7.7 Google Safe Browsing「响应不是合法 JSON」（v1.8.8）
+
+参数修好之后，真实服务器回的是 **HTTP 200 但不是 JSON**：v5 接口默认用二进制
+protobuf 回包，要拿 JSON 必须在请求里带 `alt=json`。客户端没带，把 protobuf
+字节拿去 `json.loads`，自然报「响应不是合法 JSON」。
+
+- `shield\safebrowsing.py` 的查询串加上 `alt=json`
+- `tests\test_gsb.py` 的假 Google 同步模拟这个行为：不带 `alt=json` 就回一段
+  非 JSON 的 protobuf 字节，防止回归
+
 ---
 
 ## 八、日志与事件记录
