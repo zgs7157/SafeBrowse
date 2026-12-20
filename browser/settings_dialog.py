@@ -7,10 +7,11 @@ import json
 import re
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog,
-                               QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QMessageBox, QPushButton, QSpinBox,
-                               QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
+                               QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QListWidget, QMessageBox,
+                               QPushButton, QScrollArea, QSpinBox, QTabWidget,
+                               QVBoxLayout, QWidget)
 
 from browser import settings
 
@@ -150,7 +151,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.detector = detector
         self.setWindowTitle("SafeBrowse 设置")
-        self.resize(640, 500)
+        self.resize(680, 560)
 
         lay = QVBoxLayout(self)
 
@@ -162,13 +163,24 @@ class SettingsDialog(QDialog):
         self.tab_trust = _ListTab(
             settings.TRUSTED_FILE, "白名单",
             "白名单站点会跳过启发式低置信检查（高置信危险仍会拦截）。每行一个。")
-        tabs.addTab(self.tab_block, "黑名单")
-        tabs.addTab(self.tab_trust, "白名单")
-        tabs.addTab(self._build_params_tab(), "防护参数")
-        tabs.addTab(self._build_intel_tab(), "威胁情报")
-        tabs.addTab(self._build_control_tab(), "内容管控")
-        tabs.addTab(self._build_general_tab(), "通用")
-        tabs.addTab(self._build_browse_tab(), "浏览控制")
+        # 每页套一层滚动区：内容再长也只在页内滚，对话框本身不跟着长高，
+        # 底部的「保存 / 取消」始终留在屏幕内（之前被长页面顶到任务栏下面去了）
+        pages = [
+            (self.tab_block, "黑名单"),
+            (self.tab_trust, "白名单"),
+            (self._build_params_tab(), "防护参数"),
+            (self._build_intel_tab(), "威胁情报"),
+            (self._build_control_tab(), "内容管控"),
+            (self._build_general_tab(), "通用"),
+            (self._build_browse_tab(), "浏览控制"),
+        ]
+        for page, title in pages:
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QFrame.NoFrame)
+            sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            sc.setWidget(page)
+            tabs.addTab(sc, title)
         lay.addWidget(tabs, 1)
 
         btns = QHBoxLayout()
@@ -181,6 +193,13 @@ class SettingsDialog(QDialog):
         btns.addWidget(btn_cancel)
         btns.addWidget(btn_save)
         lay.addLayout(btns)
+
+        # 按屏幕可用区域（扣掉任务栏）收住高度，按钮不会被挤出屏幕
+        scr = QApplication.primaryScreen()
+        if scr:
+            avail = scr.availableGeometry()
+            self.resize(min(700, max(560, avail.width() - 80)),
+                        min(620, max(420, avail.height() - 80)))
 
         self.tab_block.load()
         self.tab_trust.load()
