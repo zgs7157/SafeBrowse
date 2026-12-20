@@ -334,6 +334,19 @@ EasyList China 是 CC BY-SA 3.0 —— 这里只做格式转换（编译成紧�
 **开关**：设置 → 安全 → 「内置广告拦截（网络层）」，默认开；关掉之后只剩
 扩展库里那个元素隐藏的 CSS（老版本那套）。
 
+### 7.6 Google Safe Browsing「测试连接」报 HTTP 400（v1.8.7）
+
+报错原文：`Invalid JSON payload received. Unknown name "urls[]"`。
+
+v5 的官方 REST 文档里查询参数写成 `urls[]`（gRPC 转码的写法），但实际网关只认
+`urls`（重复出现，单次最多 50 个）。客户端照着文档发了 `urls[]`，于是被服务端
+判定为未知字段，直接 400。
+
+- `shield\safebrowsing.py` 的查询参数改为 `urls`（`doseq=True`，多个网址拆成
+  `urls=a&urls=b`）
+- `tests\test_gsb.py` 的假 Google 改成只认 `urls`，再传 `urls[]` 会回 400，
+  防止回归
+
 ---
 
 ## 八、日志与事件记录

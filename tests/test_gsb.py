@@ -38,7 +38,14 @@ class FakeGoogle(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(parsed.query)
-        urls = qs.get("urls[]") or qs.get("urls") or []
+        # 真实网关只认 urls，传 urls[] 会回 400 Unknown name "urls[]"
+        if "urls[]" in qs:
+            body = b'{"error":{"code":400,"message":"Unknown name \\"urls[]\\""}}'
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        urls = qs.get("urls") or []
         if not qs.get("key"):
             self.send_response(403)
             self.end_headers()
